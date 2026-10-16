@@ -1,7 +1,7 @@
 'use client';
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { Image as ImageIcon, Type, Hash, Calendar, CheckCircle, Send, AlertCircle } from 'lucide-react';
+import { ImageIcon, Type, Hash, Calendar, CheckCircle, Send, AlertCircle, FileText } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const MOCK_PACKAGE = {
@@ -51,7 +51,6 @@ export default function PublishingPage() {
       </header>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Metadata Editor */}
         <div className="lg:col-span-8 space-y-6">
           <div className="p-6 bg-vault-dark premium-border rounded-sm space-y-6">
             <div className="flex items-center gap-2 text-vault-white/40 mb-4">
@@ -103,7 +102,6 @@ export default function PublishingPage() {
           </div>
         </div>
 
-        {/* Asset Preview */}
         <div className="lg:col-span-4 space-y-6">
           <div className="p-6 bg-vault-dark premium-border rounded-sm space-y-6">
             <div className="flex items-center gap-2 text-vault-white/40 mb-4">

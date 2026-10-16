@@ -1,32 +1,23 @@
 import { OpenAI } from 'openai';
 
-// Central Intelligence Manager
-// This acts as the "brain" that decides which tool to use.
-// If the primary intelligence (Search/API) fails, it falls back to a generic AI generation.
 export class LuxuryIntelligence {
-  private openai: OpenAI;
-
-  constructor() {
-    this.openai = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
+  private getClient() {
+    // Lazy-load the client to prevent build-time crashes when env vars are missing
+    return new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY || 'placeholder-key',
     });
   }
 
   async researchStory(topic: string) {
     console.log(`[Intelligence] Researching: ${topic}`);
-    
     try {
-      // 1. Primary: Attempt to find real-world facts/data
-      // In a full implementation, this would call a Search API (Serper/Google)
-      const research = await this.generateAIResponse(`Research the following luxury topic and provide 3 key unique facts, current market value, and the most iconic model/version: ${topic}`);
-      
+      const response = await this.generateAIResponse(`Research the following luxury topic and provide 3 key unique facts, current market value, and the most iconic model/version: ${topic}`);
       return {
-        facts: research,
+        facts: response,
         status: 'verified',
         source: 'AI-Research'
       };
     } catch (e) {
-      console.error('Intelligence failure, falling back to basic AI...');
       return {
         facts: 'Standard luxury overview.',
         status: 'generic',
@@ -37,7 +28,6 @@ export class LuxuryIntelligence {
 
   async generateScript(story: any, research: any) {
     console.log(`[Intelligence] Generating script for: ${story.title}`);
-    
     const prompt = `Create a high-end luxury video script for "${story.title}". 
     Use these facts: ${research.facts}. 
     Format: 
@@ -51,7 +41,6 @@ export class LuxuryIntelligence {
 
   async findFootageQueries(script: string) {
     console.log(`[Intelligence] Extracting visual entities from script...`);
-    
     const prompt = `Analyze this script and extract a list of a specific visual search queries for YouTube. 
     Only extract the ACTUAL subject (e.g. "Patek Philippe Grandmaster Chime close up"). 
     Return as a JSON array of strings.\n\nScript: ${script}`;
@@ -65,7 +54,8 @@ export class LuxuryIntelligence {
   }
 
   private async generateAIResponse(prompt: string) {
-    const response = await this.openai.chat.completions.create({
+    const openai = this.getClient();
+    const response = await openai.chat.completions.create({
       model: 'gpt-4o',
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.7,

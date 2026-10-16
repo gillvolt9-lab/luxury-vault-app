@@ -1,9 +1,17 @@
-@tailwind base;
-@tailwind components @tailwind utilities;
+@import "tailwindcss";
+
+@theme {
+  --color-vault-black: #050505;
+  --color-vault-dark: #0f0f0f;
+  --color-vault-gray: #1a1a1a;
+  --color-vault-gold: #D4AF37;
+  --color-vault-gold-light: #F9E4B7;
+  --color-vault-white: #F5F5F5;
+}
 
 :root {
-  --background: #050505;
-  --foreground: #F5F5F5;
+  --background: var(--color-vault-black);
+  --foreground: var(--color-vault-white);
 }
 
 body {
@@ -17,7 +25,7 @@ body {
 }
 
 .gold-gradient {
-  @apply bg-gradient-to-r from-vault-gold via-vault-goldLight to-vault-gold;
+  @apply bg-gradient-to-r from-vault-gold via-vault-gold-light to-vault-gold;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }

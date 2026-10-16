@@ -5,7 +5,7 @@ export async function POST(req: Request) {
   try {
     const { workerId } = await req.json();
     const jobs = await db.getJobs();
-    const claimableJob = jobs.find(j => j.status === 'queued');
+    const claimableJob = jobs.find((j: any) => j.status === 'queued');
 
     if (!claimableJob) {
       return NextResponse.json({ job: null }, { status: 200 });

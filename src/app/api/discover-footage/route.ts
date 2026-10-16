@@ -6,7 +6,7 @@ export async function POST(req: Request) {
   try {
     const { script } = await req.json();
     const queries = await intelligence.findFootageQueries(script);
-    const results = {};
+    const results: Record<string, any> = {};
     for (const query of queries) {
       results[query] = await youtube.searchFootage(query);
     }

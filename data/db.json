@@ -1,0 +1,25 @@
+{
+  "stories": [
+    {
+      "id": "test-story-123",
+      "title": "Test Luxury Video",
+      "description": "Verifying FFmpeg pipeline",
+      "status": "producing",
+      "priority": "High",
+      "createdAt": "2026-10-16T22:55:53.790Z",
+      "updatedAt": "2026-10-16T22:55:53.790Z"
+    }
+  ],
+  "jobs": [
+    {
+      "id": "test-job-456",
+      "storyId": "test-story-123",
+      "stage": "rendering",
+      "status": "queued",
+      "progress": 0,
+      "createdAt": "2026-10-16T22:55:53.790Z",
+      "updatedAt": "2026-10-16T22:55:53.790Z"
+    }
+  ],
+  "assets": []
+}

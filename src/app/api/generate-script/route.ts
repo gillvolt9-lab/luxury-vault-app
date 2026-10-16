@@ -6,7 +6,7 @@ export async function POST(req: Request) {
   try {
     const { storyId } = await req.json();
     const stories = await db.getStories();
-    const story = stories.find(s => s.id === storyId);
+    const story = stories.find((s: any) => s.id === storyId);
 
     if (!story) return NextResponse.json({ error: 'Story not found' }, { status: 404 });
 
