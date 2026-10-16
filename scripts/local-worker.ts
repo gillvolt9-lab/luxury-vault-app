@@ -5,7 +5,8 @@ import { promisify } from 'util';
 
 const execPromise = promisify(exec);
 const WORKER_ID = 'MAC-STUDIO-01';
-const API_BASE = 'http://localhost:3000/api/worker';
+const API_BASE = process.env.NEXT_PUBLIC_COORDINATOR_URL || 'http://localhost:3000/api/worker';
+const AUTH_TOKEN = process.env.WORKER_AUTH_TOKEN || '';
 
 async function heartbeat() {
   try {
@@ -27,14 +28,9 @@ async function renderVideo(job: any) {
   await fs.mkdir(outputDir, { recursive: true });
 
   try {
-    // REAL FFmpeg command: 
-    // Create a 5-second black video with a simple text overlay to prove the pipeline works.
-    // Once we have a script/footage, we'll replace this with actual asset assembly.
     const cmd = `ffmpeg -y -f lavfi -i color=c=black:s=1280x720:d=5 -vf "drawtext=text='LUXURY VAULT - ${job.title || 'Production'}':fontcolor=gold:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2" -c:v libx264 -t 5 ${outputPath}`;
-    
     console.log(`Executing: ${cmd}`);
     await execPromise(cmd);
-    console.log(`[Render] Successfully created ${outputPath}`);
     return true;
   } catch (e) {
     console.error(`[Render] FFmpeg failed: ${e}`);
@@ -47,34 +43,23 @@ async function pollJobs() {
     const res = await fetch(`${API_BASE}/claim`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workerId: WORKER_ID })
+      body: JSON.stringify({ workerId: WORKER_ID, token: AUTH_TOKEN })
     });
     const { job } = await res.json();
 
     if (job) {
       console.log(`[Worker] Claimed job ${job.id}.`);
-      
-      // Update status to processing via a hypothetical API call 
-      // (Currently the claim endpoint already sets it to processing)
-
       const success = await renderVideo(job);
       
-      if (success) {
-        // Update job to completed
-        await fetch(`${API_BASE}/job-update`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jobId: job.id, status: 'completed', progress: 100 })
-        }).catch(() => {});
-        console.log(`[Worker] Job ${job.id} completed successfully.`);
-      } else {
-        await fetch(`${API_BASE}/job-update`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ jobId: job.id, status: 'failed' })
-        }).catch(() => {});
-        console.error(`[Worker] Job ${job.id} failed during render.`);
-      }
+      await fetch(`${API_BASE}/job-update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          jobId: job.id, 
+          status: success ? 'completed' : 'failed', 
+          progress: success ? 100 : 0 
+        })
+      }).catch(() => {});
     }
   } catch (e) {
     console.error('Polling failed');
@@ -82,7 +67,7 @@ async function pollJobs() {
 }
 
 async function run() {
-  console.log(`Worker ${WORKER_ID} active. Monitoring for jobs...`);
+  console.log(`Worker ${WORKER_ID} active. Connecting to ${API_BASE}...`);
   setInterval(heartbeat, 15000);
   setInterval(pollJobs, 5000);
 }

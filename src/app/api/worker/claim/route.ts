@@ -1,11 +1,17 @@
 import { NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { WorkerAuth } from '@/lib/auth';
 
 export async function POST(req: Request) {
   try {
-    const { workerId } = await req.json();
+    const { workerId, token } = await req.json();
+    
+    if (!WorkerAuth.verifyToken(token)) {
+      return NextResponse.json({ error: 'Unauthorized worker' }, { status: 401 });
+    }
+
     const jobs = await db.getJobs();
-    const claimableJob = jobs.find((j: any) => j.status === 'queued');
+    const claimableJob = jobs.find(j => j.status === 'queued');
 
     if (!claimableJob) {
       return NextResponse.json({ job: null }, { status: 200 });

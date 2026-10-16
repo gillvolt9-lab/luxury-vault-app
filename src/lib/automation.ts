@@ -1,5 +1,6 @@
 import { db } from '@/lib/db';
 import { isEmergencyStopActive } from '@/lib/db/automation';
+import { scheduler } from '@/lib/scheduler';
 
 export type PipelineStage = 'discovery' | 'research' | 'scripting' | 'footage_sourcing' | 'producing' | 'qc' | 'ready' | 'published';
 
@@ -11,6 +12,11 @@ export class AutonomousCoordinator {
     }
 
     console.log('[Coordinator] Tick: Checking for autonomous tasks...');
+    
+    // 1. Handle publications first (The Delivery)
+    await scheduler.checkAndPublish();
+
+    // 2. Handle production (The Factory)
     const stories = await db.getStories();
     const pendingStories = stories.filter((s: any) => s.status !== 'published' && s.status !== 'failed' && s.id !== 'SYSTEM_CONFIG');
 
@@ -52,7 +58,7 @@ export class AutonomousCoordinator {
         }
         break;
       case 'ready':
-        await this.transition(story, 'published');
+        // The scheduler now handles the transition to 'published'
         break;
     }
   }
