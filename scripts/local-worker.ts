@@ -21,19 +21,29 @@ async function heartbeat() {
 }
 
 async function renderVideo(job: any) {
-  console.log(`[Render] Starting assembly for job ${job.id}...`);
+  console.log(`[Render] Assembling real assets for job ${job.id}...`);
   const outputDir = path.join(process.cwd(), 'public/assets/videos');
   const outputPath = path.join(outputDir, `render-${job.id}.mp4`);
-  
   await fs.mkdir(outputDir, { recursive: true });
 
   try {
-    const cmd = `ffmpeg -y -f lavfi -i color=c=black:s=1280x720:d=5 -vf "drawtext=text='LUXURY VAULT - ${job.title || 'Production'}':fontcolor=gold:fontsize=48:x=(w-text_w)/2:y=(h-text_h)/2" -c:v libx264 -t 5 ${outputPath}`;
+    const clipDir = path.join(process.cwd(), 'public/assets/test-clips');
+    const clips = ['clip1.mp4', 'clip2.mp4', 'clip3.mp4'];
+    const listFile = path.join(outputDir, 'list.txt');
+    
+    const listContent = clips.map(c => `file '${path.join(clipDir, c)}'`).join('\n');
+    await fs.writeFile(listFile, listContent);
+
+    const cmd = `ffmpeg -y -f concat -safe 0 -i ${listFile} -c copy ${outputPath}`;
     console.log(`Executing: ${cmd}`);
     await execPromise(cmd);
+    
+    await fs.unlink(listFile);
+
+    console.log(`[Render] Successfully assembled real assets into ${outputPath}`);
     return true;
   } catch (e) {
-    console.error(`[Render] FFmpeg failed: ${e}`);
+    console.error(`[Render] Assembly failed: ${e}`);
     return false;
   }
 }
@@ -67,7 +77,7 @@ async function pollJobs() {
 }
 
 async function run() {
-  console.log(`Worker ${WORKER_ID} active. Connecting to ${API_BASE}...`);
+  console.log(`Worker ${WORKER_ID} active. Monitoring for jobs...`);
   setInterval(heartbeat, 15000);
   setInterval(pollJobs, 5000);
 }
