@@ -13,7 +13,7 @@ body {
 }
 
 .premium-border {
-  @apply border border-vault-gray/50 hover:border-vault-gold/30 transition-colors;
+  @apply border border-vault-gray hover:border-vault-gold/30 transition-colors;
 }
 
 .gold-gradient {

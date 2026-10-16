@@ -71,7 +71,7 @@ export default function CommandCenter() {
                 <div className="w-48 h-1.5 bg-vault-black rounded-full overflow-hidden">
                   <motion.div 
                     initial={{ width: 0 }}
-                    animate={{ width:  }}
+                    animate={{ width: `${item.progress}%` }}
                     className="h-full bg-vault-gold"
                   />
                 </div>

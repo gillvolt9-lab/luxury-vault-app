@@ -10,24 +10,28 @@
   },
   "dependencies": {
     "@prisma/client": "^7.10.1",
+    "@tailwindcss/postcss": "^4.3.3",
+    "@types/uuid": "^10.0.0",
     "clsx": "latest",
     "framer-motion": "latest",
     "lucide-react": "latest",
     "next": "latest",
     "react": "latest",
     "react-dom": "latest",
-    "tailwind-merge": "latest"
+    "tailwind-merge": "latest",
+    "uuid": "^14.0.3"
   },
   "devDependencies": {
+    "@tailwindcss/turbopack": "^4.3.3",
     "@types/node": "latest",
     "@types/react": "latest",
     "@types/react-dom": "latest",
-    "autoprefixer": "latest",
+    "autoprefixer": "^10.6.1",
     "eslint": "latest",
     "eslint-config-next": "latest",
-    "postcss": "latest",
+    "postcss": "^8.5.30",
     "prisma": "^8.0.0-rc.23",
-    "tailwindcss": "latest",
+    "tailwindcss": "^4.3.3",
     "typescript": "latest"
   }
 }
