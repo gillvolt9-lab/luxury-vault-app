@@ -1,0 +1,48 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+model Story {
+  id          String   @id @default(uuid())
+  title       String
+  description String
+  status      String   @default("discovery") 
+  priority    String   @default("Medium")     
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  jobs        Job[]
+  assets      Asset[]
+}
+
+model Job {
+  id          String   @id @default(uuid())
+  storyId     String
+  story       Story    @relation(fields: [storyId], references: [id])
+  stage       String
+  status      String   @default("queued") 
+  progress    Int      @default(0)
+  error       String?
+  startedAt   DateTime?
+  completedAt DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model Asset {
+  id          String   @id @default(uuid())
+  storyId     String
+  story       Story    @relation(fields: [storyId], references: [id])
+  type        String   
+  path        String
+  url         String?
+  status      String   @default("pending") 
+  metadata    String   
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}

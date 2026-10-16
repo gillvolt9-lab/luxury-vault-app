@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components @tailwind utilities;
+
+:root {
+  --background: #050505;
+  --foreground: #F5F5F5;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--foreground);
+  overflow-x: hidden;
+}
+
+.premium-border {
+  @apply border border-vault-gray/50 hover:border-vault-gold/30 transition-colors;
+}
+
+.gold-gradient {
+  @apply bg-gradient-to-r from-vault-gold via-vault-goldLight to-vault-gold;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
