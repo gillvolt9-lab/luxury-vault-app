@@ -17,7 +17,7 @@
     "app:dmg": "tauri build --bundles app,dmg",
     "test": "npm run build:server && esbuild tests/*.ts --bundle --platform=node --target=node22 --format=cjs --outdir=server-dist/tests --out-extension:.js=.cjs --log-level=warning && node --test --test-concurrency=1 'server-dist/tests/*.test.cjs'",
     "site:check": "! grep -rnE '\\{\\{[A-Z_]+\\}\\}' site || (echo 'Unfilled placeholders above \u2014 not deploying' && exit 1)",
-    "site:deploy": "npm run site:check && vercel deploy site --prod --yes --scope luxury-vault"
+    "site:deploy": "npm run site:check && npx -y vercel@64.5.0 link --cwd site --project luxury-vault --team luxury-vault --yes && npx -y vercel@64.5.0 deploy --cwd site --prod --yes --scope luxury-vault"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.3",
