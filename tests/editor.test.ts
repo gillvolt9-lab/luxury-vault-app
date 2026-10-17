@@ -127,6 +127,7 @@ test('real render: stills with motion, comparison split, callouts, music bed, us
   const p = await probe(file);
   assert.equal(p.video!.width, 1080); assert.equal(p.video!.height, 1920);
   assert.ok(Math.abs(p.duration - 30) < 0.3, `duration ${p.duration}`);
+  assert.ok(p.videoDuration! >= p.audioDuration! - 0.25, `video track covers the narration (video ${p.videoDuration}s, audio ${p.audioDuration}s)`);
   assert.equal((await run('ffmpeg', ['-v', 'error', '-i', file, '-f', 'null', '-'])).stderr.trim(), '', 'decodes cleanly');
   assert.equal(r.assetErrors.length, 1, 'failed download recorded'); assert.equal(r.assetErrors[0].candidateId, 'broken-0');
   assert.equal(r.scenes[1].visual, 'brand-background', 'failed shot falls back to a title card');

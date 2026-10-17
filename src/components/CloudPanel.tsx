@@ -1,0 +1,65 @@
+'use client';
+import { useState } from 'react';
+import { api, useApi, fmt } from '@/lib/api';
+import { Card, Badge, Button, Field, Segmented, Toggle, Notice, useToast, ActionButton } from '@/components/ui';
+
+/** Cloud operations: mode, coordinator + storage connectivity (real round-trip tests), kill switches, limits, workers, jobs, cost. */
+export function CloudPanel({ onChange }: { onChange: () => void }) {
+  const q = useApi<any>('/api/cloud', 10000);
+  const st = useApi<any>('/api/settings');
+  const backups = useApi<any[]>('/api/cloud/backups');
+  const toast = useToast();
+  const [busy, setBusy] = useState<string | null>(null);
+  const d = q.data, c = st.data?.cloud;
+  const save = async (patch: any) => { try { await api('/api/settings', { method: 'PATCH', body: { cloud: patch } }); toast('Saved', 'success'); st.reload(); q.reload(); onChange(); } catch (e: any) { toast(e.message, 'error'); } };
+  const run = async (key: string, path: string, ok: (r: any) => string) => { setBusy(key); try { const r = await api<any>(path, { body: {} }); toast(ok(r), r.ok === false ? 'error' : 'success'); } catch (e: any) { toast(e.message, 'error'); } setBusy(null); q.reload(); backups.reload(); onChange(); };
+  if (!d || !c) return <Card title="Cloud operations"><div className="text-[12px] text-ink-3">{q.error || 'Loading…'}</div></Card>;
+  return (
+    <Card title="Cloud operations" subtitle={`This instance: ${d.role === 'all' ? 'desktop app (all roles)' : `${d.role} role`} · worker id ${d.thisWorker}`}>
+      <div className="grid grid-cols-2 gap-5">
+        <div className="space-y-3">
+          <Field label="Operating mode" hint="Local: everything on this Mac. Hybrid: a cloud coordinator owns the queue and schedule; this Mac does AI text work with local Ollama. Cloud: set on the server itself."><Segmented value={c.mode} onChange={v => save({ mode: v })} options={[{ id: 'local', label: 'Local' }, { id: 'hybrid', label: 'Hybrid' }, { id: 'cloud', label: 'Cloud' }]} /></Field>
+          <Field label="Cloud coordinator URL" hint="https:// address of your deployed Luxury Vault (after approval). Its admin token goes under API keys as CLOUD_ADMIN_TOKEN."><CommitInput value={c.coordinatorUrl} placeholder="https://vault.example.com" onCommit={v => save({ coordinatorUrl: v })} /></Field>
+          <div className="flex items-center gap-2"><Button size="sm" disabled={!c.coordinatorUrl || busy === 'coord'} onClick={() => run('coord', '/api/cloud/test', r => r.ok ? 'Coordinator reachable and authenticated' : `Coordinator test failed (health ${r.health?.status}, auth ${r.authenticated?.status})`)}>Test coordinator</Button>
+            {d.coordinatorTest && <span className="text-[11.5px]"><Badge tone={d.coordinatorTest.ok ? 'ok' : 'bad'}>{d.coordinatorTest.ok ? 'reachable' : 'failed'}</Badge> <span className="text-ink-3">{fmt.ago(d.coordinatorTest.at)} · health {d.coordinatorTest.health?.status} · ready {d.coordinatorTest.ready?.status} · auth {d.coordinatorTest.authenticated?.status}</span></span>}</div>
+          <div className="pt-2 border-t border-line space-y-2">
+            <div className="label">Kill switches</div>
+            <div className="flex items-center justify-between text-[12.5px]"><span>Pause all workers <span className="block text-[11px] text-ink-3">Queued jobs wait; nothing is lost or retried</span></span><Toggle checked={d.workersPaused} onChange={v => api('/api/cloud/controls', { body: { workersPaused: v } }).then(() => { toast(v ? 'Workers paused' : 'Workers resumed', 'success'); q.reload(); onChange(); })} /></div>
+            <div className="flex items-center justify-between text-[12.5px]"><span>Block paid AI providers <span className="block text-[11px] text-ink-3">Stops every OpenAI / Gemini / NVIDIA call immediately</span></span><Toggle checked={d.externalAiKill} onChange={v => api('/api/cloud/controls', { body: { externalAiKill: v } }).then(() => { toast(v ? 'Paid AI blocked' : 'Paid AI allowed', 'success'); q.reload(); onChange(); })} /></div>
+            <Field label="Max renders per day (cost cap)"><select className="input w-28" value={d.maxRendersPerDay} onChange={e => save({ maxRendersPerDay: +e.target.value })}>{[1, 2, 3, 4, 6, 8, 12, 20].map(x => <option key={x}>{x}</option>)}</select></Field>
+          </div>
+        </div>
+        <div className="space-y-3">
+          <div className="label">Object storage (S3-compatible: Cloudflare R2, Backblaze B2, S3)</div>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Endpoint"><CommitInput value={c.storage.endpoint} placeholder="https://<account>.r2.cloudflarestorage.com" onCommit={v => save({ storage: { endpoint: v } })} /></Field>
+            <Field label="Bucket (private)"><CommitInput value={c.storage.bucket} placeholder="luxury-vault" onCommit={v => save({ storage: { bucket: v } })} /></Field>
+          </div>
+          <div className="text-[11px] text-ink-3">Access key and secret go under API keys (S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY) — they are kept in the Keychain, never in the database.</div>
+          <div className="flex items-center gap-2 flex-wrap"><Button size="sm" disabled={!d.storage.configured || busy === 'store'} onClick={() => run('store', '/api/cloud/storage/test', r => r.ok ? `Storage OK (${r.latencyMs} ms) — ${r.note}` : `Storage test failed: ${r.error}`)}>Test storage</Button>
+            <Button size="sm" disabled={!d.storage.configured || busy === 'bk'} onClick={() => run('bk', '/api/cloud/backup', r => `Backup uploaded (${fmt.bytes(r.bytes)})`)}>Back up now</Button>
+            {d.storage.lastTest && <span className="text-[11.5px]"><Badge tone={d.storage.lastTest.ok ? 'ok' : 'bad'}>{d.storage.lastTest.status}</Badge> <span className="text-ink-3">{fmt.ago(d.storage.lastTest.at)}{d.storage.lastTest.note ? ` · ${d.storage.lastTest.note}` : ''}{d.storage.lastTest.error ? ` · ${d.storage.lastTest.error}` : ''}</span></span>}</div>
+          <div className="flex items-center justify-between text-[12.5px]"><span>Automatic off-site database backups (every 6 h, keep {c.storage.backupKeep})</span><Toggle checked={!!c.storage.backups} disabled={!d.storage.configured} onChange={v => save({ storage: { backups: v } })} /></div>
+          <div className="flex items-center justify-between text-[12.5px]"><span>Archive final deliverables (render, thumbnail, captions)</span><Toggle checked={!!c.storage.archiveDeliverables} disabled={!d.storage.configured} onChange={v => save({ storage: { archiveDeliverables: v } })} /></div>
+          {(backups.data || []).length > 0 && <details className="text-[11.5px]"><summary className="cursor-pointer text-ink-3">{backups.data!.length} off-site backup(s)</summary>{backups.data!.slice(0, 10).map(b => <div key={b.key} className="flex items-center gap-2 py-0.5"><span className="flex-1 truncate">{b.key}</span><span className="text-ink-3">{fmt.bytes(b.size)}</span><ActionButton size="sm" variant="ghost" action={() => api('/api/cloud/backups/fetch', { body: { key: b.key } })} success="Downloaded — restore it from Diagnostics & backup">Fetch</ActionButton></div>)}</details>}
+          <div className="pt-2 border-t border-line text-[12px] space-y-1">
+            <div className="label">Cost this month (estimate)</div>
+            <div>Server job time: <span className="tabular">{d.cost.remoteJobHours} h</span> → {d.cost.estimatedComputeUsd == null ? <span className="text-ink-3">set your plan’s hourly price to estimate</span> : <span className="tabular">${d.cost.estimatedComputeUsd}</span>}{d.cost.fixedMonthlyUsd ? <> + fixed <span className="tabular">${d.cost.fixedMonthlyUsd}</span>/mo</> : null} · budget ${d.cost.budgetUsd}</div>
+            <div className="text-[11px] text-ink-3">{d.cost.actualBilling}</div>
+            <div className="grid grid-cols-2 gap-2"><Field label="Plan $/hour"><CommitInput value={String(c.computeUsdPerHour)} onCommit={v => save({ computeUsdPerHour: +v || 0 })} /></Field><Field label="Fixed $/month"><CommitInput value={String(c.fixedMonthlyUsd || 0)} onCommit={v => save({ fixedMonthlyUsd: +v || 0 })} /></Field></div>
+          </div>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-5 mt-4 pt-3 border-t border-line">
+        <div><div className="label mb-1">Workers</div>{d.workers.map((w: any) => <div key={w.id} className="flex items-center gap-2 text-[12px] py-0.5"><Badge tone={w.status === 'offline' ? 'bad' : w.status === 'busy' ? 'info' : 'ok'}>{w.status}</Badge><span className="flex-1 truncate">{w.name || w.id}</span><span className="text-ink-3">{w.location} · {fmt.ago(w.lastSeen)}</span></div>)}{!d.workers.length && <div className="text-[12px] text-ink-3">No workers have reported yet.</div>}</div>
+        <div><div className="label mb-1">Queued & running jobs</div>{d.jobs.length ? d.jobs.slice(0, 10).map((j: any) => <div key={j.id} className="flex items-center gap-2 text-[12px] py-0.5"><Badge tone={j.status === 'running' ? 'info' : 'muted'}>{j.status}</Badge><span>{j.kind}</span><span className="text-ink-3 truncate">{j.worker ? `on ${j.worker}` : 'waiting for a worker'}{j.attempts > 1 ? ` · attempt ${j.attempts}` : ''}</span></div>) : <div className="text-[12px] text-ink-3">Queue is empty.</div>}</div>
+      </div>
+      {c.mode === 'hybrid' && !d.coordinatorTest?.ok && <div className="mt-3"><Notice tone="warn">Hybrid mode is selected but the coordinator has not passed a connectivity test — this Mac is not doing any cloud work yet.</Notice></div>}
+    </Card>
+  );
+}
+
+function CommitInput({ value, placeholder, onCommit }: { value: string; placeholder?: string; onCommit: (v: string) => void }) {
+  const [v, setV] = useState(value || '');
+  return <input className="input" value={v} placeholder={placeholder} onChange={e => setV(e.target.value)} onBlur={() => v !== (value || '') && onCommit(v.trim())} onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
+}

@@ -26,6 +26,9 @@ export default function Dashboard() {
                 <Badge tone="silver">Visibility {d.system.privacy}</Badge><Badge tone="silver">Max {d.system.maxUploadsPerDay} uploads/day</Badge>
                 {d.readiness.blockers > 0 && <Link href="/workers#readiness"><Badge tone="bad">{d.readiness.blockers} setup blocker(s)</Badge></Link>}
                 {d.notifications.unread > 0 && <Badge tone="info">{d.notifications.unread} unread alert(s)</Badge>}
+                <Link href="/workers#readiness"><Badge tone={d.cloud.mode === 'local' ? 'silver' : 'gold'}>Mode: {d.cloud.mode}</Badge></Link>
+                {d.cloud.workersPaused && <Badge tone="warn">Workers paused (kill switch)</Badge>}
+                {d.cloud.externalAiKill && <Badge tone="warn">Paid AI blocked</Badge>}
               </div>
               <div className="grid grid-cols-5 gap-3 mt-4">
                 <HeroStat icon={<Layers className="w-4 h-4" />} label="Today’s production" value={d.rendersToday} sub={`${d.counts.in_production} in production`} href="/render" />
@@ -106,7 +109,9 @@ export default function Dashboard() {
               {d.failedJobs.length ? <div className="space-y-1.5">{d.failedJobs.map((j: any) => (
                 <Link key={j.id} href={j.storyId === '_system' ? '/runner' : `/story?story=${j.storyId}`} className="block p-1.5 -mx-1.5 rounded-lg hover:bg-surface-3">
                   <div className="flex items-center gap-2 text-[12px]"><XCircle className="w-3.5 h-3.5 text-bad shrink-0" /><span className="truncate flex-1">{j.title}</span><Badge tone="muted">{j.kind}</Badge>{j.errorClass && <Badge tone={j.errorClass === 'transient' ? 'warn' : 'bad'}>{j.errorClass}</Badge>}<span className="text-[11px] text-ink-3">{fmt.ago(j.at)}</span></div>
-                  <div className="text-[11px] text-ink-3 line-clamp-1 pl-5">{j.error}</div></Link>))}</div>
+                  <div className="text-[11px] text-ink-3 line-clamp-1 pl-5">{j.error}</div></Link>))}
+                  {d.failedJobs.length > 0 && <div className="flex gap-2 pt-1">{d.failedJobs.slice(0, 1).map((j: any) => <ActionButton key={j.id} size="sm" action={() => api(`/api/jobs/${j.id}/retry`, { method: 'POST', body: {} })} success={`${j.kind} re-queued — it resumes from the last completed stage`} onDone={q.reload}>Retry latest ({j.kind})</ActionButton>)}</div>}
+                  {d.retrying.length > 0 && <div className="pt-2 border-t border-line text-[11.5px] text-warn">{d.retrying.map((r: any) => <div key={r.id}>Retrying {r.kind} (attempt {r.attempts + 1}/{r.max}) — {String(r.error).slice(0, 80)}</div>)}</div>}</div>
                 : <Empty title="No failed jobs">Every recent job completed or is still running.</Empty>}
             </Card>
 
@@ -119,6 +124,19 @@ export default function Dashboard() {
                 <QuickLink href="/workers#readiness" icon={<AlertTriangle className="w-4 h-4" />}>Setup & cloud readiness</QuickLink>
               </div>
             </Card>
+
+            <Card className="col-span-6" title="Publishing results & missed slots" actions={<Link href="/published" className="text-[11.5px] text-ink-3 hover:text-gold">Published →</Link>}>
+              {d.publishing.length || d.missedSlots.length ? <div className="space-y-1.5 text-[12px]">
+                {d.publishing.map((p: any) => <Link key={p.id} href={`/story?story=${p.id}`} className="flex items-center gap-2 hover:text-gold"><Badge tone={p.status === 'published_public' ? 'ok' : p.status === 'dry_run' ? 'silver' : 'gold'}>{p.status.replace(/_/g, ' ')}</Badge><span className="flex-1 truncate">{p.title}</span><span className="text-ink-3">{fmt.ago(p.at)}</span></Link>)}
+                {d.missedSlots.map((m: any) => <Link key={m.id + m.at} href={`/calendar`} className="flex items-center gap-2 text-warn"><AlertTriangle className="w-3.5 h-3.5" /><span className="flex-1 truncate">Missed slot {fmt.dt(m.at)} — {m.title}</span><span className="text-ink-3">{m.slot ? `moved to ${fmt.dt(m.slot)}` : 'needs a new time'}</span></Link>)}
+              </div> : <Empty title="No publishing activity yet">Dry runs, uploads and missed slots appear here.</Empty>}
+            </Card>
+
+            <Card className="col-span-6" title="Alerts & delivery" subtitle="What was actually delivered on each channel">
+              {d.alerts.length ? <div className="space-y-1.5 text-[12px]">{d.alerts.map((a: any) => <div key={a.id} className="flex items-center gap-2"><span className="flex-1 truncate">{a.title} — <span className="text-ink-3">{a.message}</span></span><Badge tone={a.mac === 'sent' ? 'ok' : a.mac === 'failed' ? 'bad' : 'muted'}>Mac {a.mac}</Badge><Badge tone={a.email === 'sent' ? 'ok' : a.email === 'failed' ? 'bad' : 'muted'}>email {a.email}</Badge></div>)}</div> : <Empty title="No alerts yet">Failures, approvals, uploads and pauses raise alerts here.</Empty>}
+            </Card>
+
+
           </div>
         </div>
       )}</Async>

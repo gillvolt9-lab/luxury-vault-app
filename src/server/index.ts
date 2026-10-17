@@ -124,6 +124,11 @@ app.get('/api/overview', h(async () => {
     storage: cachedStorage(),
     notifications: { unread: docs.list('notification').filter(n => !n.read).length },
     readiness: (await cachedReadiness()).summary,
+    missedSlots: all.filter(x => x.missedSlots?.length).flatMap(x => x.missedSlots.map((at: string) => ({ id: x.id, title: x.package?.title || x.title, at, slot: x.slot || null }))).filter(m => Date.now() - Date.parse(m.at) < 14 * 864e5).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 5),
+    publishing: all.filter(x => x.publication).sort((a, b) => String(b.publication.at || b.updatedAt).localeCompare(String(a.publication.at || a.updatedAt))).slice(0, 5).map(x => ({ id: x.id, title: x.package?.title || x.title, status: x.publication.status, at: x.publication.at || x.updatedAt, videoId: x.publication.videoId || null })),
+    retrying: allJobs.filter(j => j.status === 'queued' && j.attempts > 0 && j.error).slice(0, 5).map(j => ({ id: j.id, kind: j.kind, storyId: j.story_id, attempts: j.attempts, max: j.max_attempts, error: j.error, notBefore: j.not_before })),
+    alerts: docs.list('notification').slice(0, 5).map(n => ({ id: n.id, title: n.title, message: n.message, mac: n.mac, email: n.email, at: n.createdAt })),
+    cloud: { mode: (s.cloud as any).mode, role: ROLE, workersPaused: (s.cloud as any).workersPaused, externalAiKill: !!(s.llm as any).externalKill },
   };
 }));
 let storageCache: any = null;

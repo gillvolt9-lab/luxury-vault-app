@@ -11,6 +11,10 @@ const KEYS = [
   { k: 'GEMINI_API_KEY', label: 'Google Gemini API key', hint: 'Optional — from aistudio.google.com/apikey' },
   { k: 'NVIDIA_API_KEY', label: 'NVIDIA API key', hint: 'Optional — from build.nvidia.com (starts with nvapi-)' },
   { k: 'RESEND_API_KEY', label: 'Resend API key (email alerts)', hint: 'Optional — from resend.com; enables email notifications' },
+  { k: 'S3_ACCESS_KEY_ID', label: 'Object storage access key ID', hint: 'Cloudflare R2 / Backblaze B2 / S3 — for off-site backups (configure the bucket in Cloud & Local Workers)' },
+  { k: 'S3_SECRET_ACCESS_KEY', label: 'Object storage secret key', hint: 'Use a key limited to one bucket (least privilege)' },
+  { k: 'CLOUD_ADMIN_TOKEN', label: 'Cloud coordinator admin token', hint: 'Only for hybrid mode — the LV_ADMIN_TOKEN of your deployed server' },
+  { k: 'WORKER_AUTH_TOKEN', label: 'Worker token', hint: 'Shared secret between the cloud coordinator and its workers (incl. this Mac in hybrid mode)' },
   { k: 'PEXELS_API_KEY', label: 'Pexels API key', hint: 'Free key from pexels.com/api — enables licensed stock footage' },
   { k: 'YOUTUBE_API_KEY', label: 'YouTube Data API key', hint: 'Optional reference-only footage search (never used in renders)' },
 ];

@@ -693,6 +693,12 @@ export async function qc(story: Doc, report: Report) {
   const tagLen = (pk?.tags || []).join(',').length;
   const metaOk = pk && pk.title && pk.title.length <= 100 && pk.description && pk.description.length <= 5000 && tagLen <= 500;
   add('Package', 'Metadata', !metaOk ? 'fail' : pk.consistency?.some((c: any) => !c.ok) ? 'warn' : 'pass', pk ? `Title ${pk.title?.length}/100, description ${pk.description?.length}/5000, ${pk.tags?.length || 0} tags (${tagLen}/500 chars), ${pk.hashtags?.filter((h: any) => h.relevant).length || 0} hashtags${pk.consistency?.some((c: any) => !c.ok) ? `; failed: ${pk.consistency.filter((c: any) => !c.ok).map((c: any) => c.check).join(', ')}` : ''}` : 'No publishing package', pk?.consistency, 10);
+  // The package must describe THIS render (a re-render after packaging leaves stale titles/thumbnail).
+  add('Package', 'Package matches current render', pk && pk.renderVersion === r.version ? 'pass' : 'fail', pk ? `Package built for render v${pk.renderVersion}, current render v${r.version}` : 'No package', undefined, 10);
+  // Attribution licences (CC BY / BY-SA) must be credited in the description for every asset actually rendered.
+  const needCredit = [...rights.filter((c: any) => c.source !== 'library' && /\bby\b/i.test(c.license || '')), ...(r.music && /\bby\b/i.test(r.music.license || '') ? [{ title: r.music.title, pageUrl: r.music.sourceUrl }] : [])];
+  const uncredited = needCredit.filter((c: any) => !(pk?.description || '').includes(c.title) && !(c.pageUrl && (pk?.description || '').includes(c.pageUrl)));
+  add('Rights', 'Attribution credited', uncredited.length ? 'fail' : 'pass', uncredited.length ? `${uncredited.length} attribution-licensed asset(s) not credited: ${uncredited.slice(0, 3).map((c: any) => c.title).join('; ')}` : `${needCredit.length} attribution-licensed asset(s), all credited`, uncredited.slice(0, 5), 10);
   const files = { render: r.file, narration: nar?.file, narrationRaw: nar?.tts?.rawFile, srt: nar?.srt, vtt: nar?.vtt, thumbnail: pk?.thumbnail };
   const missingFiles = Object.entries(files).filter(([k, f]) => (k !== 'narrationRaw' || tts.provider === 'kokoro') && (!f || !existsSync(abs(f as string)))).map(([k]) => k);
   add('Assets', 'Production files persisted', missingFiles.length ? 'fail' : 'pass', missingFiles.length ? `Missing on disk: ${missingFiles.join(', ')}` : 'Video, narration (raw + mastered), SRT, VTT and thumbnail are on disk', files, 8);

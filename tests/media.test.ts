@@ -80,6 +80,7 @@ test('render: genuine playable H.264/AAC 1080x1920 artifact, shot-level cuts wit
   assert.equal(p.video!.codec, 'h264'); assert.equal(p.audio!.codec, 'aac');
   assert.equal(p.video!.width, 1080); assert.equal(p.video!.height, 1920);
   assert.ok(Math.abs(p.duration - s.narrations[0].duration) < 0.5, `duration ${p.duration} vs ${s.narrations[0].duration}`);
+  assert.ok(p.videoDuration! >= p.audioDuration! - 0.25, `video track covers the narration (video ${p.videoDuration}s, audio ${p.audioDuration}s)`);
   assert.ok(r.shotCount >= s.scripts[0].sections.length, `${r.shotCount} shots`);
   assert.ok(r.avgShot <= 4.5, `average shot ${r.avgShot}s`);
   assert.ok(r.transitions.split(', ').length >= 2, `transitions ${r.transitions}`);
