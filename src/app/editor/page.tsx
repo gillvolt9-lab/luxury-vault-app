@@ -1,9 +1,9 @@
 'use client';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Plus, Music, Film, Trash2, Clapperboard, RotateCcw, Scissors, Sparkles } from 'lucide-react';
+import { Plus, Music, Film, Trash2, Clapperboard, RotateCcw, Scissors, Sparkles, AudioLines, Play, Loader2 } from 'lucide-react';
 import { api, useApi, useStoryParam, fmt, media } from '@/lib/api';
-import { Page, Card, Button, ActionButton, Badge, Async, Empty, Notice, Thumb, Field, useToast } from '@/components/ui';
+import { Page, Card, Button, ActionButton, Badge, Async, Empty, Notice, Thumb, Field, useToast, Segmented, Toggle } from '@/components/ui';
 import StoryRail from '@/components/StoryRail';
 import { useStory, StageControl, NoStory, currentScript } from '@/components/story';
 import { cn } from '@/lib/utils';
@@ -27,12 +27,13 @@ const MOTION_LABEL: Record<string, string> = { 'push-in': 'Push in', 'pull-out':
 function Editor({ story, reload }: { story: any; reload: () => void }) {
   const sc = currentScript(story), nar = story.narrations?.[0], r = story.renders?.[0], qc = story.qc?.[0], pk = story.package;
   const plan = useApi<any>(`/api/stories/${story.id}/edit`);
+  const sound = useApi<any>(`/api/stories/${story.id}/sound`);
   const assets = useApi<any[]>('/api/assets');
   const [sel, setSel] = useState(0);
   const [overlays, setOverlays] = useState<Overlay[]>(story.overlays || []);
   const toast = useToast();
   const published = !!story.publication?.videoId;
-  const refresh = () => { plan.reload(); reload(); };
+  const refresh = () => { plan.reload(); sound.reload(); reload(); };
   const editShot = async (shotId: string, body: any) => {
     try { await api(`/api/stories/${story.id}/edit`, { method: 'PATCH', body: { shotId, ...body } }); toast('Shot updated — re-render to apply', 'success'); refresh(); }
     catch (e: any) { toast(e.message, 'error'); }
@@ -62,7 +63,10 @@ function Editor({ story, reload }: { story: any; reload: () => void }) {
         </Card>
         <div className="space-y-4">
           {!d ? <Card><div className="text-ink-3 text-[12px]">{plan.error ? `Could not load the shot plan: ${plan.error}` : 'Loading shot plan…'}</div></Card> : !d.ready ? <Card title="Shot plan"><Empty title={`Needs ${d.missing}`}>The shot plan is built once the script has narration and a footage search.</Empty></Card> : shot && (
-            <ShotInspector key={shot.id + JSON.stringify(shot.edited)} shot={shot} candidates={d.candidates} motions={d.motions} transitions={d.transitions} disabled={published} onSave={(body: any) => editShot(shot.id, body)} />
+            <ShotInspector key={shot.id + JSON.stringify(shot.edited)} shot={shot} candidates={d.candidates} motions={d.motions} transitions={d.transitions} disabled={published} onSave={(body: any) => editShot(shot.id, body)}
+              sectionShots={shots.filter((x: any) => x.section === shot.section).map((x: any) => x.id)} onGroup={(t: string) => api(`/api/stories/${story.id}/edit`, { method: 'PATCH', body: { shotIds: shots.filter((x: any) => x.section === shot.section).map((x: any) => x.id), transition: t } }).then(() => { toast(`Transition applied to all shots in section ${shot.section + 1}`, 'success'); refresh(); }, (e: any) => toast(e.message, 'error'))}
+              muted={(sound.data?.mutedShots || []).includes(shot.id)} onMute={(m: boolean) => api(`/api/stories/${story.id}/sound`, { method: 'PATCH', body: { shotId: shot.id, muted: m } }).then(() => { toast(m ? 'Automatic effects off for this shot' : 'Automatic effects on for this shot', 'success'); refresh(); }, (e: any) => toast(e.message, 'error'))}
+              storyId={story.id} />
           )}
         </div>
       </div>
@@ -87,12 +91,21 @@ function Editor({ story, reload }: { story: any; reload: () => void }) {
             <div className="relative h-6 w-full">{shots.filter((x: any) => x.callout).map((x: any) => <div key={x.id} className="absolute top-0 h-6 rounded bg-gold/20 border border-gold/40 text-[10px] px-1 truncate text-gold-2" style={{ left: `${(x.start / total) * 100}%`, width: `${(Math.min(x.duration, 2.6) / total) * 100}%` }}>{x.callout.text}</div>)}
               {overlays.map((o, k) => <div key={k} className="absolute top-0 h-6 rounded bg-rose/15 border border-rose/40 text-[10px] px-1 truncate" style={{ left: `${(o.start / total) * 100}%`, width: `${Math.max(1.5, ((o.end - o.start) / total) * 100)}%` }}>{o.text}</div>)}</div>
           </Track>
+          <Track label="Effects" icon={<AudioLines className="w-3.5 h-3.5" />}>
+            <div className="relative h-6 w-full">{(sound.data?.cues || []).map((c: any) => <div key={c.id} className="absolute top-0 h-6 rounded bg-info/20 border border-info/40 text-[10px] px-1 truncate text-info" style={{ left: `${(c.t / total) * 100}%`, width: `${Math.max(1.2, (c.duration / total) * 100)}%` }} title={`${c.title} — ${c.reason}`}>{c.category}</div>)}
+              {(sound.data?.silences || []).map((z: any, k: number) => <div key={'b' + k} className="absolute top-0 h-6 border-x border-dashed border-ink-3/60" style={{ left: `${(z.start / total) * 100}%`, width: `${((z.end - z.start) / total) * 100}%` }} title={z.reason} />)}</div>
+          </Track>
           <Track label="Audio" icon={<Music className="w-3.5 h-3.5" />}>
             <div className="h-7 w-full rounded bg-info/10 border border-info/25 flex items-center px-2 text-[10.5px] text-info">{nar ? `Kokoro ${nar.voice} · ${fmt.dur(nar.duration)}${nar.pacing?.removedSeconds ? ` · ${nar.pacing.removedSeconds.toFixed(1)}s of pauses tightened` : ''}${r?.music ? ` · ♪ ${r.music.title} (ducked)` : ''}` : 'No narration yet'}</div>
           </Track>
           <div className="flex justify-between text-[10.5px] text-ink-3 tabular pl-[86px]">{[0, 0.25, 0.5, 0.75, 1].map(f => <span key={f}>{fmt.dur(total * f)}</span>)}</div>
         </div> : <div className="text-ink-3 text-[12px]">{d ? `Needs ${d.missing} first.` : 'Loading…'}</div>}
       </Card>
+
+      <div className="grid grid-cols-[340px_1fr] gap-4">
+        <StyleCard story={story} d={d} disabled={published} reload={refresh} />
+        <SoundCard story={story} q={sound} disabled={published} reload={refresh} />
+      </div>
 
       <div className="grid grid-cols-3 gap-4">
         <MusicCard story={story} assets={assets.data || []} mode={d?.musicMode} disabled={published} reload={refresh} />
@@ -131,7 +144,9 @@ function Editor({ story, reload }: { story: any; reload: () => void }) {
   );
 }
 
-function ShotInspector({ shot, candidates, motions, transitions, disabled, onSave }: any) {
+function ShotInspector({ shot, candidates, motions, transitions, disabled, onSave, sectionShots, onGroup, muted, onMute, storyId }: any) {
+  const [pv, setPv] = useState<{ busy: boolean; url?: string; err?: string }>({ busy: false });
+  const preview = async () => { setPv({ busy: true }); try { const r = await api<any>(`/api/stories/${storyId}/preview`, { body: { start: Math.max(0, shot.start - 1), end: Math.min(shot.start - 1 + 15, shot.start + shot.duration + 2) } }); setPv({ busy: false, url: r.preview }); } catch (e: any) { setPv({ busy: false, err: e.message }); } };
   const init = () => ({ candidateId: shot.candidateId, motion: shot.motion, transition: shot.transition, focusX: shot.focusX, focusY: shot.focusY, zoom: shot.zoom, duration: shot.duration });
   const [draft, setDraft] = useState<any>(init);
   useEffect(() => setDraft(init()), [shot]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -158,7 +173,14 @@ function ShotInspector({ shot, candidates, motions, transitions, disabled, onSav
         </div>
         <Field label="Duration (s)" hint="Moves the cut inside this section; section length is locked to the narration"><input type="number" min={0.8} step={0.1} className="input tabular" value={draft.duration} disabled={disabled} onChange={e => setDraft({ ...draft, duration: +e.target.value })} /></Field>
         {shot.callout && <div className="flex items-center gap-2 text-[11.5px]"><Badge tone="gold">{shot.callout.text}</Badge><span className="text-ink-3 truncate">{shot.callout.label || 'subject kicker'}</span><button disabled={disabled} className="ml-auto text-ink-3 hover:text-bad" onClick={() => onSave({ callout: null })}>Remove</button></div>}
-        <Button size="sm" variant="primary" disabled={disabled || !Object.keys(changed).length} onClick={() => onSave(changed)}>Apply to shot</Button>
+        <div className="flex items-center justify-between text-[12px]"><span>Automatic effects on this shot</span><Toggle checked={!muted} disabled={disabled} onChange={v => onMute(!v)} /></div>
+        <div className="flex gap-2 flex-wrap">
+          <Button size="sm" variant="primary" disabled={disabled || !Object.keys(changed).length} onClick={() => onSave(changed)}>Apply to shot</Button>
+          {sectionShots.length > 1 && <Button size="sm" disabled={disabled} onClick={() => onGroup(draft.transition)} title="Use this transition for every shot in the section">Apply transition to section</Button>}
+          <Button size="sm" icon={pv.busy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />} disabled={pv.busy} onClick={preview} title="Render this moment at half resolution (saved edits only)">Preview</Button>
+        </div>
+        {pv.err && <div className="text-[11px] text-bad">{pv.err}</div>}
+        {pv.url && <video key={pv.url} src={media(pv.url)} controls autoPlay className="w-full rounded-lg bg-black" style={{ maxHeight: 360 }} />}
         {shot.edited.length > 0 && <div className="text-[10.5px] text-gold">Edited: {shot.edited.join(', ')}</div>}
       </div>
     </Card>
@@ -183,4 +205,47 @@ function MusicCard({ story, assets, mode, disabled, reload }: any) {
 
 function Track({ label, icon, children }: { label: string; icon: React.ReactNode; children: React.ReactNode }) {
   return <div className="flex items-center gap-2"><div className="w-[78px] shrink-0 flex items-center gap-1.5 text-[11.5px] text-ink-3">{icon}{label}</div><div className="flex-1 flex gap-1 min-w-0">{children}</div></div>;
+}
+
+function StyleCard({ story, d, disabled, reload }: any) {
+  const toast = useToast();
+  const st = d?.editStyle;
+  const set = async (k: string, v: string) => { try { await api(`/api/stories/${story.id}`, { method: 'PATCH', body: { editStyle: { [k]: v } } }); toast('Style saved — re-render to hear and see it', 'success'); reload(); } catch (e: any) { toast(e.message, 'error'); } };
+  if (!st) return <Card title="Editing style"><div className="text-ink-3 text-[12px]">Loading…</div></Card>;
+  return (
+    <Card title="Editing style" subtitle="This video only; defaults live in Settings">
+      <div className="space-y-3">
+        <Field label="Sound design" hint="Subtle: transition accents only. Balanced: + stat reveals and one subject texture. Cinematic: + risers and shimmers."><Segmented value={st.sfx} onChange={(v: string) => set('sfx', v)} options={['off', 'subtle', 'balanced', 'cinematic'].map(x => ({ id: x, label: x[0].toUpperCase() + x.slice(1) }))} /></Field>
+        <Field label="Transitions" hint="Auto: dynamic for cars and yachts, cinematic for watches, jewelry, travel; clean otherwise."><Segmented value={st.transitions} onChange={(v: string) => set('transitions', v)} options={['auto', 'clean', 'cinematic', 'dynamic'].map(x => ({ id: x, label: x[0].toUpperCase() + x.slice(1) }))} /></Field>
+        <Field label="Music ducking under the voice"><Segmented value={st.duck} onChange={(v: string) => set('duck', v)} options={['light', 'normal', 'strong'].map(x => ({ id: x, label: x[0].toUpperCase() + x.slice(1) }))} /></Field>
+        {st.overridden?.length > 0 && <div className="text-[10.5px] text-gold">Overrides app defaults: {st.overridden.join(', ')}</div>}
+        {disabled && <div className="text-[11px] text-ink-3">Published videos are locked.</div>}
+      </div>
+    </Card>
+  );
+}
+
+function SoundCard({ story, q, disabled, reload }: any) {
+  const toast = useToast();
+  const d = q.data;
+  const edit = async (body: any, msg: string) => { try { await api(`/api/stories/${story.id}/sound`, { method: 'PATCH', body }); toast(msg, 'success'); reload(); } catch (e: any) { toast(e.message, 'error'); } };
+  return (
+    <Card title="Sound design" subtitle={d?.ready ? `${d.intensity} · ${d.cues.length} effect(s) on the timeline · every effect is a real library asset` : 'Needs narration and footage'}
+      actions={(Object.keys(d?.edits || {}).length > 0 || d?.mutedShots?.length > 0) && <Button size="sm" variant="ghost" disabled={disabled} icon={<RotateCcw className="w-3 h-3" />} onClick={() => edit({ reset: true }, 'Sound edits reset')}>Reset</Button>}>
+      {!d ? <div className="text-ink-3 text-[12px]">{q.error || 'Loading…'}</div> : !d.ready ? <div className="text-ink-3 text-[12px]">The sound plan is built from the shot plan.</div> : <div className="space-y-1.5">
+        {d.cues.map((c: any) => (
+          <div key={c.id} className="grid grid-cols-[52px_84px_1fr_120px_24px] gap-2 items-center text-[12px] py-1 border-b border-line last:border-0">
+            <input type="number" step={0.1} min={0} className="input h-7 tabular px-1" defaultValue={c.t} disabled={disabled} onBlur={e => +e.target.value !== c.t && edit({ cueId: c.id, t: +e.target.value }, 'Effect moved')} aria-label="Effect time (s)" />
+            <Badge tone="silver">{c.category}</Badge>
+            <div className="min-w-0"><div className="truncate">{c.title}{c.edited?.length ? <span className="text-gold"> · edited</span> : null}</div><div className="text-[10.5px] text-ink-3 truncate" title={c.reason}>{c.reason}</div></div>
+            <label className="text-[10.5px] text-ink-3">{c.gainDb} dB vs voice<input type="range" min={-30} max={-4} step={1} defaultValue={c.gainDb} disabled={disabled} onMouseUp={e => edit({ cueId: c.id, gainDb: +(e.target as HTMLInputElement).value }, 'Effect level saved')} onKeyUp={e => edit({ cueId: c.id, gainDb: +(e.target as HTMLInputElement).value }, 'Effect level saved')} className="w-full accent-[#E9C46A]" aria-label="Effect level" /></label>
+            <button disabled={disabled} onClick={() => edit({ cueId: c.id, removed: true }, 'Effect removed')} className="text-ink-3 hover:text-bad" aria-label="Remove effect"><Trash2 className="w-3.5 h-3.5" /></button>
+          </div>))}
+        {!d.cues.length && <div className="text-[12px] text-ink-3">No effects — {d.intensity === 'off' ? 'sound design is off for this video.' : 'nothing in the plan warranted one.'}</div>}
+        {d.silences.map((z: any, k: number) => <div key={k} className="text-[11px] text-ink-3">Intentional pause {z.start}–{z.end}s: {z.reason}</div>)}
+        {d.skipped.length > 0 && <details className="text-[11px] text-ink-3"><summary className="cursor-pointer">Left clean ({d.skipped.length})</summary>{d.skipped.map((k: any, i: number) => <div key={i}>• {k.reason}</div>)}</details>}
+        <p className="text-[10.5px] text-ink-3 pt-1">Add recordings (engine, ambience) in <Link href="/assets" className="text-gold">Asset Library → Find audio</Link>; only CC0, public-domain and CC BY audio is accepted.</p>
+      </div>}
+    </Card>
+  );
 }

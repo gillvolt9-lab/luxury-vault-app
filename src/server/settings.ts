@@ -40,7 +40,9 @@ export const DEFAULT_SETTINGS = {
   qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4 },
   // Music bed: 'auto' uses a cleared library track tagged "music" (none → narration only).
   // musicLufs = bed loudness before ducking (≈12 LU under the -14 LUFS voice in pauses); the bed ducks further under speech.
-  editor: { music: 'auto' as 'auto' | 'manual' | 'off', musicLufs: -26 },
+  editor: { music: 'auto' as 'auto' | 'manual' | 'off', musicLufs: -26,
+    // Sound design + transition language. Restraint by default: 'balanced' keeps ≤7 effects/min at low gain; 'auto' picks transitions per subject.
+    sfx: 'balanced' as 'off' | 'subtle' | 'balanced' | 'cinematic', transitions: 'auto' as 'auto' | 'clean' | 'cinematic' | 'dynamic', duck: 'normal' as 'light' | 'normal' | 'strong' },
 };
 export type Settings = typeof DEFAULT_SETTINGS;
 
@@ -84,6 +86,9 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   delete pb.confirm; delete pb.confirmPublic;
   const ed = cur.editor;
   if (!['auto', 'manual', 'off'].includes(ed.music)) throw new Error('editor.music must be auto, manual or off');
+  if (!['off', 'subtle', 'balanced', 'cinematic'].includes(ed.sfx)) throw new Error('editor.sfx must be off, subtle, balanced or cinematic');
+  if (!['auto', 'clean', 'cinematic', 'dynamic'].includes(ed.transitions)) throw new Error('editor.transitions must be auto, clean, cinematic or dynamic');
+  if (!['light', 'normal', 'strong'].includes(ed.duck)) throw new Error('editor.duck must be light, normal or strong');
   ed.musicLufs = Number(ed.musicLufs);
   if (!Number.isFinite(ed.musicLufs) || ed.musicLufs < -45 || ed.musicLufs > -18) throw new Error('musicLufs must be between -45 and -18');
   kv.set('settings', cur);

@@ -76,6 +76,13 @@ export function rightsForLicense(license?: string | null): 'cleared' | 'unverifi
   return 'unverified'; // fair use, GFDL-only, "copyrighted free use" etc. need a human decision
 }
 
+/** Audio is synced to picture, which Creative Commons treats as an adaptation: ShareAlike would force the
+ *  whole video under BY-SA, so audio accepts only CC0, public domain and CC BY (attribution). */
+export function rightsForAudio(license?: string | null): 'cleared' | 'unverified' | 'blocked' {
+  const r = rightsForLicense(license);
+  return r === 'cleared' && /\bsa\b|share-?alike/i.test(license || '') ? 'blocked' : r;
+}
+
 /** Plain-language obligations recorded on every acquired asset (shown in the rights ledger). */
 export function licenseTerms(license?: string | null): string[] {
   const l = (license || '').toLowerCase();

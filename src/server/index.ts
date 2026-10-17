@@ -9,10 +9,12 @@ import { getSettings, updateSettings } from './settings';
 import { getSecret, setSecret, secretStatus, SECRET_KEYS } from './secrets';
 import { llmStatus, monthSpend } from './llm';
 import { tools, voices, narrate, probe, run, kokoroStatus, kokoroSynthesize, normalizeAudio } from './media';
-import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, mediaPath, currentScript, editPlan, scenePlan } from './pipeline';
+import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, mediaPath, currentScript, editPlan, scenePlan, render as renderStage } from './pipeline';
 import { MOTIONS, TRANSITIONS, validateEdit, sectionTimes } from './edit';
 import { planBatch, HOOK_STYLES } from './strategy';
-import { youtubeDemand, youtubeQuota, YT_SEARCH_DAILY_LIMIT, commonsSearch, commonsLicense, commonsFileName, rightsForLicense, licenseTerms, download } from './sources';
+import { youtubeDemand, youtubeQuota, YT_SEARCH_DAILY_LIMIT, commonsSearch, commonsLicense, commonsFileName, rightsForLicense, rightsForAudio, licenseTerms, download } from './sources';
+import { planSound, sfxLibrary, ensureGeneratedSfx, SFX_CATEGORIES, INTENSITIES } from './sfx';
+import { TRANSITION_STYLES } from './edit';
 import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage } from './runner';
 import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
 import { applyPronunciations, analyzeScript, tokens, toSrt, toVtt } from './text';
@@ -178,18 +180,23 @@ app.post('/api/stories', h(req => {
   events.log('info', 'discover', 'Idea added manually', doc.id);
   return doc;
 }));
-const EDITABLE = ['title', 'angle', 'notes', 'pinned', 'series', 'category', 'sceneOrder', 'trims', 'overlays', 'musicAssetId', 'hookStyle'];
+const EDITABLE = ['title', 'angle', 'notes', 'pinned', 'series', 'category', 'sceneOrder', 'trims', 'overlays', 'musicAssetId', 'hookStyle', 'editStyle'];
 app.patch('/api/stories/:id', h(req => {
   const st = story(P(req, 'id'));
   const patch = Object.fromEntries(Object.entries(req.body).filter(([k]) => EDITABLE.includes(k)));
-  if (st.publication?.videoId && ['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) throw new Error('Already published');
+  if (st.publication?.videoId && ['sceneOrder', 'trims', 'overlays', 'musicAssetId', 'editStyle'].some(k => k in patch)) throw new Error('Already published');
   if ('musicAssetId' in patch && patch.musicAssetId !== null && patch.musicAssetId !== 'none') {
     const m = docs.get('asset', String(patch.musicAssetId));
     if (!m || m.type !== 'audio' || m.rights !== 'cleared') throw new Error('Music must be a rights-cleared audio asset');
   }
+  if ('editStyle' in patch) {
+    const e: any = patch.editStyle || {};
+    if ((e.sfx && !(INTENSITIES as readonly string[]).includes(e.sfx)) || (e.transitions && !(TRANSITION_STYLES as readonly string[]).includes(e.transitions)) || (e.duck && !['light', 'normal', 'strong'].includes(e.duck))) throw new Error('Invalid edit style');
+    patch.editStyle = { ...(st.editStyle || {}), ...e };
+  }
   if ('hookStyle' in patch && patch.hookStyle !== null && !(HOOK_STYLES as readonly string[]).includes(String(patch.hookStyle))) throw new Error('Unknown hook style');
   const out = docs.put('story', { id: st.id, ...patch });
-  if (['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) { events.log('info', 'editor', `Timeline edited (${Object.keys(patch).join(', ')}) — render invalidated`, st.id); return invalidateFrom(out, 'render'); }
+  if (['sceneOrder', 'trims', 'overlays', 'musicAssetId', 'editStyle'].some(k => k in patch)) { events.log('info', 'editor', `Timeline edited (${Object.keys(patch).join(', ')}) — render invalidated`, st.id); return invalidateFrom(out, 'render'); }
   return out;
 }));
 app.post('/api/stories/:id/action', h(async req => {
@@ -304,19 +311,57 @@ app.get('/api/stories/:id/edit', h(req => {
     ready: !!shots, missing: !sc ? 'script' : !nar ? 'narration' : !st.footage ? 'footage' : null,
     shots: shots || [], sections: sc && nar ? sectionTimes(sc, nar).map((t, i) => ({ ...t, heading: sc.sections[i].heading, narration: sc.sections[i].narration })) : [],
     scenePlan: st.footage && sc ? (st.footage.scenePlan && st.footage.scriptVersion === sc.version ? st.footage.scenePlan : scenePlan(st, sc, st.footage.candidates, st.footage.selection)) : [],
-    candidates: cand, edits: st.editPlan?.edits || {}, motions: MOTIONS, transitions: TRANSITIONS, musicAssetId: st.musicAssetId ?? null, musicMode: getSettings().editor.music,
+    candidates: cand, edits: st.editPlan?.edits || {}, motions: MOTIONS, transitions: TRANSITIONS, transitionStyles: TRANSITION_STYLES, intensities: INTENSITIES, editStyle: { sfx: st.editStyle?.sfx || getSettings().editor.sfx, transitions: st.editStyle?.transitions || getSettings().editor.transitions, duck: st.editStyle?.duck || getSettings().editor.duck, overridden: Object.keys(st.editStyle || {}) }, musicAssetId: st.musicAssetId ?? null, musicMode: getSettings().editor.music,
   };
 }));
 app.patch('/api/stories/:id/edit', h(req => {
   const st = story(P(req, 'id'));
   if (st.publication?.videoId) throw new Error('Already published');
   if (req.body.reset) { docs.put('story', { id: st.id, editPlan: { edits: {} } }); events.log('info', 'editor', 'Shot edits reset to the automatic plan — render invalidated', st.id); return invalidateFrom(docs.get('story', st.id)!, 'render'); }
-  const shot = (editPlan(st) || []).find(x => x.id === req.body.shotId);
-  const edit = validateEdit(shot, req.body, st.footage?.candidates || []);
-  const edits = { ...(st.editPlan?.edits || {}), [req.body.shotId]: { ...(st.editPlan?.edits?.[req.body.shotId] || {}), ...edit } };
+  const plan = editPlan(st) || [];
+  // One shot, or the same change applied to a group of shots (e.g. a transition for a whole section).
+  const ids: string[] = Array.isArray(req.body.shotIds) ? req.body.shotIds.map(String).slice(0, 40) : [String(req.body.shotId)];
+  const { shotIds: _ids, shotId: _id, ...change } = req.body;
+  const edits = { ...(st.editPlan?.edits || {}) };
+  for (const id of ids) edits[id] = { ...(edits[id] || {}), ...validateEdit(plan.find(x => x.id === id), change, st.footage?.candidates || []) };
+  const edit = change;
   docs.put('story', { id: st.id, editPlan: { edits } });
-  events.log('info', 'editor', `Shot ${req.body.shotId} edited (${Object.keys(edit).join(', ')}) — render invalidated`, st.id);
+  events.log('info', 'editor', `${ids.length > 1 ? `${ids.length} shots` : `Shot ${ids[0]}`} edited (${Object.keys(edit).join(', ')}) — render invalidated`, st.id);
   return invalidateFrom(docs.get('story', st.id)!, 'render');
+}));
+app.get('/api/sfx', h(async () => { await ensureGeneratedSfx(); return sfxLibrary(); }));
+app.get('/api/stories/:id/sound', h(async req => {
+  const st = story(P(req, 'id'));
+  const shots = editPlan(st); const nar = st.narrations?.[0];
+  if (!shots || !nar) return { ready: false, cues: [], silences: [], skipped: [] };
+  await ensureGeneratedSfx();
+  const intensity = st.editStyle?.sfx || getSettings().editor.sfx;
+  return { ready: true, ...planSound(st, shots, nar.duration, intensity), edits: st.soundPlan?.edits || {}, mutedShots: st.soundPlan?.mutedShots || [] };
+}));
+app.patch('/api/stories/:id/sound', h(req => {
+  const st = story(P(req, 'id'));
+  if (st.publication?.videoId) throw new Error('Already published');
+  const sp = { edits: { ...(st.soundPlan?.edits || {}) }, mutedShots: [...(st.soundPlan?.mutedShots || [])] };
+  const b = req.body;
+  if (b.reset) { sp.edits = {}; sp.mutedShots = []; }
+  else if (b.shotId && 'muted' in b) sp.mutedShots = b.muted ? [...new Set([...sp.mutedShots, String(b.shotId)])] : sp.mutedShots.filter(x => x !== b.shotId);
+  else if (b.cueId) {
+    const e: any = {};
+    if (b.removed === true) e.removed = true;
+    for (const [k, lo, hi] of [['gainDb', -40, 0], ['t', 0, 600], ['duration', 0.1, 30]] as const) if (k in b) { const v = Number(b[k]); if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); e[k] = v; }
+    if (!Object.keys(e).length) throw new Error('Nothing to change');
+    sp.edits[String(b.cueId)] = { ...(sp.edits[String(b.cueId)] || {}), ...e };
+  } else throw new Error('Specify cueId, shotId or reset');
+  docs.put('story', { id: st.id, soundPlan: sp });
+  events.log('info', 'editor', 'Sound design edited — render invalidated', st.id);
+  return invalidateFrom(docs.get('story', st.id)!, 'render');
+}));
+app.post('/api/stories/:id/preview', h(async req => {
+  const st = story(P(req, 'id'));
+  if (!editPlan(st)) throw new Error('Preview needs narration and footage');
+  const start = Number(req.body.start), end = Number(req.body.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 15) throw new Error('Preview a range of up to 15 seconds');
+  return renderStage(st, () => {}, { preview: { start, end } });
 }));
 app.post('/api/stories/:id/footage/rescan', h(req => {
   const st = story(P(req, 'id'));
@@ -359,24 +404,32 @@ app.post('/api/batch/start', h(req => {
 // ---- Licensed music beds (Wikimedia Commons, license verified server-side before import)
 app.get('/api/music/search', h(async req => {
   const q = String(req.query.q || 'cinematic ambient music').slice(0, 80);
-  const items = await commonsSearch(q, 12, 'audio');
-  return items.map(i => ({ ...i, rights: rightsForLicense(i.license), terms: licenseTerms(i.license) })).filter(i => (i.duration || 0) >= 45 && (i.bytes || 0) <= 25e6);
+  const items = await commonsSearch(q, 16, 'audio');
+  const sfx = req.query.kind === 'sfx';
+  const known = new Set(docs.list('asset').map(a => a.originUrl));
+  return items.map(i => ({ ...i, rights: rightsForAudio(i.license), terms: licenseTerms(i.license), imported: known.has(i.downloadUrl) }))
+    .filter(i => (sfx ? (i.duration || 0) > 0.05 && (i.duration || 0) <= 180 : (i.duration || 0) >= 45) && (i.bytes || 0) <= 25e6);
 }));
 app.post('/api/music/import', h(async req => {
   const file = commonsFileName(String(req.body.file || ''));
   if (!file || /[\/\\]/.test(file)) throw new Error('Unknown file');
   const lic = await commonsLicense(file);
   if (!lic) throw new Error('Could not verify the license on Wikimedia Commons');
-  if (rightsForLicense(lic.license) !== 'cleared') throw new Error(`License “${lic.license}” is not cleared for this channel`);
+  if (rightsForAudio(lic.license) !== 'cleared') throw new Error(`License “${lic.license}” is not cleared for audio on this channel${/sa/i.test(lic.license) ? ' (ShareAlike would apply to the whole video)' : ''}`);
+  const kind = req.body.kind === 'sfx' ? 'sfx' : 'music';
+  const category = String(req.body.category || 'ambience');
+  if (kind === 'sfx' && !(SFX_CATEGORIES as readonly string[]).includes(category)) throw new Error('Unknown effect category');
   const hit = (await commonsSearch(`"${file.replace(/\.\w+$/, '')}"`, 5, 'audio')).find(i => i.file === file);
   if (!hit) throw new Error('File not found on Commons');
+  const existing = docs.list('asset').find(a => a.originUrl === hit.downloadUrl);
+  if (existing) return { asset: existing, duplicate: true };
   if ((hit.bytes || 0) > 25e6) throw new Error('File too large (25 MB limit)');
   const dir = path.join(MEDIA_DIR, 'library'); mkdirSync(dir, { recursive: true });
   const dest = path.join(dir, `music-${uid()}${path.extname(file).toLowerCase() || '.ogg'}`);
   await download(hit.downloadUrl, dest);
   const acquisition = { method: 'official API download', pageUrl: lic.url, downloadUrl: hit.downloadUrl, creator: lic.artist, license: lic.license, terms: licenseTerms(lic.license), attribution: `“${hit.title}” by ${lic.artist} — ${lic.license} (${lic.url})`, retrievedAt: new Date().toISOString() };
-  const { asset, duplicate } = await registerAsset(dest, { title: hit.title, type: 'audio', source: 'wikimedia', license: lic.license, attribution: lic.artist, sourceUrl: lic.url, originUrl: hit.downloadUrl, tags: ['music'], rights: 'cleared', acquisition });
-  events.log('success', 'assets', `Music imported: “${hit.title}” (${lic.license}, by ${lic.artist})`);
+  const { asset, duplicate } = await registerAsset(dest, { title: hit.title, type: 'audio', source: 'wikimedia', license: lic.license, attribution: lic.artist, sourceUrl: lic.url, originUrl: hit.downloadUrl, tags: kind === 'sfx' ? ['sfx', category] : ['music'], rights: 'cleared', acquisition });
+  events.log('success', 'assets', `${kind === 'sfx' ? `Sound effect (${category})` : 'Music'} imported: “${hit.title}” (${lic.license}, by ${lic.artist})`);
   return { asset, duplicate };
 }));
 app.post('/api/stories/:id/footage/candidate', h(req => {

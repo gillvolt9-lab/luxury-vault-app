@@ -5,7 +5,14 @@ import { Doc } from './db';
 import { numbersIn } from './text';
 
 export const MOTIONS = ['push-in', 'pull-out', 'pan-left', 'pan-right', 'static'] as const;
-export const TRANSITIONS = ['cut', 'fade', 'dissolve', 'fadeblack', 'smoothleft', 'smoothup', 'slideup', 'wipeleft', 'circleopen', 'zoomin'] as const;
+export const TRANSITIONS = ['cut', 'fade', 'dissolve', 'fadeblack', 'smoothleft', 'smoothright', 'smoothup', 'slideup', 'wipeleft', 'circleopen', 'zoomin'] as const;
+export const TRANSITION_STYLES = ['auto', 'clean', 'cinematic', 'dynamic'] as const;
+export type TransitionStyle = typeof TRANSITION_STYLES[number];
+/** Auto picks the least distracting language that suits the subject: energy for cars, restraint for quiet luxury. */
+export function resolveStyle(style: TransitionStyle | undefined, category?: string): Exclude<TransitionStyle, 'auto'> {
+  if (style && style !== 'auto') return style;
+  return category === 'Automotive' || category === 'Yachts' ? 'dynamic' : ['Watches', 'Jewelry', 'Fashion', 'Real Estate', 'Travel'].includes(category || '') ? 'cinematic' : 'clean';
+}
 export type Motion = typeof MOTIONS[number];
 export type Transition = typeof TRANSITIONS[number];
 export type Shot = {
@@ -41,12 +48,14 @@ export function sectionTimes(sc: any, nar: any): { start: number; end: number; m
 }
 
 /** Build the shot list for a story (deterministic for the same inputs) and apply stored user edits. */
-export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<string>): Shot[] {
+export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<string>, styleSetting?: TransitionStyle): Shot[] {
+  const style = resolveStyle(story.editStyle?.transitions || styleSetting, story.category);
   const fx = story.footage || { candidates: [], selection: {} };
   const edits: Record<string, ShotEdit> = story.editPlan?.edits || {};
   const times = sectionTimes(sc, nar);
   const n = sc.sections.length;
-  const usable = (c: any) => c && !c.rejected && c.rights === 'cleared';
+  // A candidate whose download failed twice is skipped automatically (a manual pick still forces a retry).
+  const usable = (c: any) => c && !c.rejected && c.rights === 'cleared' && (c.downloadFailures || 0) < 2;
   const used = new Set<string>();
   const shots: Shot[] = [];
   let splitUsed = false, sectionTransition = 0, reframes = 0;
@@ -91,10 +100,20 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
       let transition: Transition = 'cut', transitionDur = CUT, why = 'Same thought continues — hard cut keeps the pace up';
       if (lastShot) { transition = 'cut'; transitionDur = 0; why = 'Final shot fades out with the video'; }
       else if (k === count - 1) {
-        // Section boundary: the transition signals a change of topic. Varied, never random.
-        if (i === 0) { transition = 'smoothleft'; transitionDur = 0.35; why = 'Hook → story: a directional push carries the viewer forward'; }
-        else if (i === n - 2) { transition = 'fadeblack'; transitionDur = 0.4; why = 'Into the payoff: a brief dip to black sets up the final reveal'; }
-        else { const opts: [Transition, string][] = [['dissolve', 'New topic — a soft dissolve'], ['smoothup', 'New topic — an upward push keeps energy'], ['fade', 'New topic — a crossfade']]; [transition, why] = opts[sectionTransition++ % opts.length]; transitionDur = 0.4; }
+        // Section boundary: the transition signals a change of topic. The style sets the vocabulary;
+        // directional moves continue the outgoing shot's camera motion (motion-matched cut).
+        const dir: Transition = motion === 'pan-left' ? 'smoothright' : 'smoothleft';
+        const last2 = i === n - 2;
+        if (style === 'clean') { transition = last2 ? 'fadeblack' : 'fade'; transitionDur = last2 ? 0.35 : 0.25; why = last2 ? 'Clean: one brief dip before the payoff' : 'Clean: a short crossfade marks the new section without calling attention'; }
+        else if (style === 'dynamic') {
+          if (i === 0) { transition = dir; transitionDur = 0.3; why = `Dynamic: hook → story with a quick push that continues the ${motion} move`; }
+          else if (last2) { transition = 'fadeblack'; transitionDur = 0.25; why = 'Dynamic: a quick dip to black punches into the payoff (zoom-through was rejected: it washes out to a near-white frame)'; }
+          else { const opts: [Transition, string][] = [['slideup', 'Dynamic: an upward slide keeps momentum'], ['wipeleft', 'Dynamic: a directional wipe for the next beat']]; [transition, why] = opts[sectionTransition++ % opts.length]; transitionDur = 0.3; }
+        } else {
+          if (i === 0) { transition = dir; transitionDur = 0.35; why = `Cinematic: hook → story, a directional push that continues the ${motion} move`; }
+          else if (last2) { transition = 'fadeblack'; transitionDur = 0.4; why = 'Cinematic: a brief dip to black sets up the final reveal'; }
+          else { const opts: [Transition, string][] = [['dissolve', 'Cinematic: new topic — a soft dissolve'], ['smoothup', 'Cinematic: new topic — an upward push keeps energy'], ['fade', 'Cinematic: new topic — a crossfade']]; [transition, why] = opts[sectionTransition++ % opts.length]; transitionDur = 0.4; }
+        }
       }
       shots.push({
         id, section: i, purpose, start: +t.toFixed(3), duration: +lens[k].toFixed(3), candidateId: pick?.id ?? null, secondaryId, layout, reframe,

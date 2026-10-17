@@ -160,3 +160,26 @@ export async function tools() {
   const ver = async (cmd: string, args: string[]) => { try { return (await run(cmd, args, { timeoutMs: 5000 })).stdout.split('\n')[0]; } catch { return null; } };
   return { ffmpeg: await ver('ffmpeg', ['-version']), ffprobe: await ver('ffprobe', ['-version']), say: voices().length > 0, tts: process.platform === 'darwin' ? 'macOS say' : 'espeak-ng', textRenderer: !!(await textcards()) };
 }
+
+/** Final audio mix: narration on top; music bed ducked by narration (depth per setting) with optional
+ *  breaths (music dips) ; effects bus ducked lightly so speech always stays in front; true-peak-safe limiter. */
+export function mixGraph(o: { nar: string; music?: string; accents?: string; textures?: string; duration: number; musicGain: number; duck: 'light' | 'normal' | 'strong'; breaths: { start: number; end: number }[] }) {
+  const ratio = { light: 2.5, normal: 4, strong: 8 }[o.duck] ?? 4;
+  const parts = [`[${o.nar}]asplit=3[nar][k1][k2]`], mix = ['[nar]'];
+  if (o.music) {
+    const breath = o.breaths.map(z => `between(t,${z.start},${z.end})`).join('+');
+    parts.push(`[${o.music}]aresample=48000,aformat=channel_layouts=stereo,volume=${o.musicGain}dB${breath ? `,volume='if(${breath},0.25,1)':eval=frame` : ''},afade=t=in:d=1.2,afade=t=out:st=${Math.max(0, o.duration - 2).toFixed(2)}:d=2[mus]`, `[mus][k1]sidechaincompress=threshold=0.03:ratio=${ratio}:attack=15:release=350[mduck]`);
+    mix.push('[mduck]');
+  } else parts.push('[k1]anullsink');
+  if (o.textures) { parts.push(`[${o.textures}][k2]sidechaincompress=threshold=0.03:ratio=2.5:attack=15:release=300[tduck]`); mix.push('[tduck]'); }
+  else parts.push('[k2]anullsink');
+  if (o.accents) mix.push(`[${o.accents}]`);
+  parts.push(`${mix.join('')}amix=inputs=${mix.length}:duration=first:normalize=0,alimiter=limit=0.89:attack=5:release=50:level=false:latency=1[aout]`);
+  return parts.join(';');
+}
+
+/** Sample peak in dBFS (volumedetect). Used to level short accents, where integrated LUFS under-reads. */
+export async function peakDb(file: string) {
+  const { stderr } = await run('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', 'volumedetect', '-f', 'null', '-']);
+  return +(stderr.match(/max_volume: (-?[\d.]+) dB/)?.[1] ?? NaN);
+}

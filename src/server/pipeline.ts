@@ -7,9 +7,10 @@ import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError } from './db';
 import { getSettings } from './settings';
 import { llmJson } from './llm';
 import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download } from './sources';
-import { planShots, sectionTimes, mediaKey, Shot } from './edit';
+import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit';
+import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
 import { tokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore, silenceCuts } from './text';
-import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter } from './media';
+import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter, mixGraph, peakDb } from './media';
 
 // Package (thumbnail + metadata) runs before QC so the final gate can verify every deliverable.
 export const STAGES = ['research', 'script', 'voice', 'footage', 'render', 'package', 'qc', 'publish'] as const;
@@ -373,7 +374,7 @@ const CAPTION_COLORS: Record<string, string> = { gold: '#E9C46A', white: '#F5F5F
 export function editPlan(story: Doc) {
   const sc = currentScript(story), nar = story.narrations?.[0];
   if (!sc || !nar || !story.footage) return null;
-  return planShots(story, sc, nar, new Set(numbersIn(verifiedClaims(story).join(' '))));
+  return planShots(story, sc, nar, new Set(numbersIn(verifiedClaims(story).join(' '))), getSettings().editor.transitions as TransitionStyle);
 }
 
 /** Cleared music bed: the story's choice, else (auto mode) the least-used cleared track tagged "music". */
@@ -397,7 +398,8 @@ function shotFilter(inIdx: number, shot: Shot, kind: 'image' | 'video' | 'card',
   const xp = `(${x0.toFixed(3)}+${(x1 - x0).toFixed(3)}*on/${frames})`;
   const frame = (idx: number, k: 'image' | 'video', w: number, h: number, tag: string) => k === 'image'
     // 2× supersampling before zoompan keeps slow moves free of 1-px stepping.
-    ? `[${idx}:v]scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2}:x='(iw-ow)*${fx}':y='(ih-oh)*${fy}',zoompan=z='${z}':x='(iw-iw/zoom)*${xp}':y='(ih-ih/zoom)*${fy}':d=1:s=${w}x${h}:fps=30,setsar=1,format=yuv420p[${tag}]`
+    // Stills are decoded and scaled once, then the prepared frame is looped in memory (a 24 MP photo re-decoded 30×/s was the bottleneck).
+    ? `[${idx}:v]scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2}:x='(iw-ow)*${fx}':y='(ih-oh)*${fy}',loop=loop=${frames}:size=1:start=0,setpts=N/30/TB,zoompan=z='${z}':x='(iw-iw/zoom)*${xp}':y='(ih-ih/zoom)*${fy}':d=1:s=${w}x${h}:fps=30,setsar=1,format=yuv420p[${tag}]`
     : `[${idx}:v]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h}:x='(iw-ow)*${fx}':y='(ih-oh)*${fy}',fps=30,${shot.motion === 'static' ? '' : `zoompan=z='${z}':x='(iw-iw/zoom)*${xp}':y='(ih-ih/zoom)*${fy}':d=1:s=${w}x${h}:fps=30,`}setsar=1,format=yuv420p,trim=duration=${len.toFixed(3)},setpts=PTS-STARTPTS[${tag}]`;
   if (kind === 'card') return `[${inIdx}:v]setsar=1,format=yuv420p[${label}]`;
   if (shot.layout === 'split' && second) {
@@ -407,7 +409,7 @@ function shotFilter(inIdx: number, shot: Shot, kind: 'image' | 'video' | 'card',
   return frame(inIdx, kind, W, H, label).replace(`[${label}]`, `,trim=duration=${len.toFixed(3)},setpts=PTS-STARTPTS[${label}]`);
 }
 
-export async function render(story: Doc, report: Report) {
+export async function render(story: Doc, report: Report, opts: { preview?: { start: number; end: number } } = {}): Promise<any> {
   const s = getSettings();
   const sc = currentScript(story), nar = story.narrations?.[0], fx = story.footage;
   if (!sc || !nar || !fx) throw new Error('Render needs script, narration and footage');
@@ -420,13 +422,20 @@ export async function render(story: Doc, report: Report) {
 
   report(3, 'Fetching selected footage');
   const inputs: string[] = [], filters: string[] = [], scenes: any[] = [], assetErrors: any[] = [];
+  const failCount: Record<string, number> = {};
   const resolve = async (id: string | null) => {
     const cand = id ? fx.candidates.find((c: any) => c.id === id) : null;
     if (!cand) return { cand: null, mat: null };
     const cleared = !cand.rejected && cand.rights === 'cleared' && (!cand.assetId || docs.get('asset', cand.assetId)?.rights !== 'blocked');
     if (!cleared) { events.log('warn', 'render', `Footage “${cand.title}” is no longer rights-cleared — not used`, story.id); return { cand: null, mat: null }; }
     // Per-asset failure isolation: one failed download degrades that shot to a card; it never fails the render.
-    try { return { cand, mat: await materialize(story, cand) }; } catch (e: any) { assetErrors.push({ candidateId: id, title: cand.title, error: e.message }); events.log('warn', 'render', `Footage download failed for “${cand.title}” (${e.message}); shot uses a title card — retry the render to fetch it again`, story.id); return { cand: null, mat: null }; }
+    try { return { cand, mat: await materialize(story, cand) }; } catch (e: any) {
+      // Bounded per-asset retry: failures are recorded on the candidate; after 2 the automatic plan stops choosing it.
+      const failures = (failCount[id!] = (failCount[id!] ?? cand.downloadFailures ?? 0) + 1);
+      assetErrors.push({ candidateId: id, title: cand.title, error: e.message, failures });
+      events.log('warn', 'render', `Footage download failed for “${cand.title}” (${e.message}); shot uses a title card${failures >= 2 ? ' — skipped automatically from now on' : ' — the next render retries it once'}`, story.id);
+      return { cand: null, mat: null };
+    }
   };
   let idx = 0;
   for (const [n, shot] of shots.entries()) {
@@ -435,7 +444,7 @@ export async function render(story: Doc, report: Report) {
     const second = shot.layout === 'split' ? await resolve(shot.secondaryId) : null;
     const kind: 'image' | 'video' | 'card' = mat?.kind || 'card';
     const addInput = (m: { file: string; kind: 'image' | 'video' }, c: any) => {
-      if (m.kind === 'image') inputs.push('-loop', '1', '-framerate', '30', '-t', len.toFixed(3), '-i', m.file);
+      if (m.kind === 'image') inputs.push('-i', m.file);
       else inputs.push('-ss', String(c.clipStart || 0), '-stream_loop', '-1', '-t', len.toFixed(3), '-i', m.file);
       return idx++;
     };
@@ -480,8 +489,8 @@ export async function render(story: Doc, report: Report) {
       // Stat callout: the verified figure large in the display serif, its section label small in gold beneath; kicker: subject name up top.
       ...callouts.flatMap((o, k) => o.kicker
         ? [{ text: o.text, out: path.join(cdir, `k${k}.png`), w: W, h: H, size: Math.round(60 * big), color: '#E9C46A', y: 0.17, stroke: 3, shade: false, font: 'Avenir Next Demi Bold', maxWidth, start: o.start, end: o.end }]
-        : [{ text: o.text, out: path.join(cdir, `k${k}.png`), w: W, h: H, size: Math.round(140 * big), color: '#F5F5F5', y: 0.29, stroke: 3, shade: false, font: 'Didot Bold', maxWidth, start: o.start, end: o.end },
-           { text: o.label, out: path.join(cdir, `l${k}.png`), w: W, h: H, size: Math.round(40 * big), color: '#E9C46A', y: 0.365, stroke: 2, shade: false, font: 'Avenir Next Demi Bold', maxWidth, start: o.start, end: o.end }]),
+        : [{ text: o.text, out: path.join(cdir, `k${k}.png`), w: W, h: H, size: Math.round(140 * big), color: '#F5F5F5', y: 0.29, stroke: 3, shade: true, shadeAlpha: 0.32, font: 'Didot Bold', maxWidth, start: o.start, end: o.end },
+           { text: o.label, out: path.join(cdir, `l${k}.png`), w: W, h: H, size: Math.round(40 * big), color: '#E9C46A', y: 0.372, stroke: 2, shade: true, shadeAlpha: 0.5, font: 'Avenir Next Demi Bold', maxWidth, start: o.start, end: o.end }]),
       ...cardTitles.map((o, k) => ({ text: o.text, out: path.join(cdir, `t${k}.png`), w: W, h: H, size: Math.round(88 * big), color: '#F5F5F5', y: 0.36, shade: false, font: 'Didot Bold', maxWidth, start: o.start, end: o.end })),
       ...userOverlays.map((o: any, k: number) => ({ text: o.text, out: path.join(cdir, `o${k}.png`), w: W, h: H, size: Math.round(84 * big), color: '#F5F5F5', y: o.y ?? 0.2, shade: true, font: 'Didot Bold', maxWidth, start: o.start, end: o.end })),
     ].filter(o => o.end - o.start > 0.4);
@@ -504,16 +513,43 @@ export async function render(story: Doc, report: Report) {
   const narIdx = idx++;
   let audioMap = `${narIdx}:a`;
   const music = pickMusic(story);
-  let musicGain = 0;
+  let musicGain = 0, musicIn: string | undefined;
   if (music) {
     // Level the bed by measurement (tracks vary by 15+ LU), cached on the asset.
     const ml = music.lufs ?? (await loudness(abs(music.file))).integratedLufs;
     if (music.lufs == null && Number.isFinite(ml)) docs.put('asset', { id: music.id, lufs: ml });
     musicGain = +(s.editor.musicLufs - (Number.isFinite(ml) ? ml : -16)).toFixed(1);
     inputs.push('-stream_loop', '-1', '-i', abs(music.file));
-    filters.push(duckFilter(`${narIdx}:a`, `${idx++}:a`, nar.duration, musicGain));
-    audioMap = '[aout]';
-    docs.put('asset', { id: music.id, usage: [...new Set([...(music.usage || []), story.id])] });
+    musicIn = `${idx++}:a`;
+    if (!opts.preview) docs.put('asset', { id: music.id, usage: [...new Set([...(music.usage || []), story.id])] });
+  }
+  // Sound design: scene-aware effects from the cleared library (generated originals + verified recordings).
+  const intensity = (story.editStyle?.sfx || s.editor.sfx) as Intensity;
+  if (intensity !== 'off') await ensureGeneratedSfx();
+  const sound = planSound(story, shots, nar.duration, intensity);
+  // Effects are levelled by measurement. Textures (engine, ambience, ticks): loudness relative to the voice.
+  // Short accents (impacts, whooshes, risers): peak relative to the voice's peak ceiling (-1 dBFS), since LUFS under-reads transients.
+  const lvl: Record<string, { lufs: number; peak: number }> = {};
+  for (const id of new Set(sound.cues.map(c => c.assetId))) {
+    const a = docs.get('asset', id)!;
+    let { lufs, peak } = a;
+    if (lufs == null) { lufs = (await loudness(abs(a.file))).integratedLufs; if (Number.isFinite(lufs)) docs.put('asset', { id, lufs }); }
+    if (peak == null) { peak = await peakDb(abs(a.file)); if (Number.isFinite(peak)) docs.put('asset', { id, peak }); }
+    lvl[id] = { lufs: Number.isFinite(lufs) ? lufs : -20, peak: Number.isFinite(peak) ? peak : -6 };
+  }
+  const TEXTURE = new Set(['engine', 'ambience', 'mechanical']);
+  const sg = sfxGraph(sound, idx, id => abs(docs.get('asset', id)!.file), c => Math.max(-40, Math.min(24, TEXTURE.has(c.category) ? s.voice.targetLufs + c.gainDb - lvl[c.assetId].lufs : -1 + c.gainDb - lvl[c.assetId].peak)));
+  inputs.push(...sg.inputs); filters.push(...sg.filters); idx += sg.count;
+  filters.push(mixGraph({ nar: `${narIdx}:a`, music: musicIn, accents: sg.accents ? 'sfxa' : undefined, textures: sg.textures ? 'sfxt' : undefined, duration: nar.duration, musicGain, duck: (story.editStyle?.duck || s.editor.duck) as any, breaths: musicIn ? sound.silences : [] }));
+  audioMap = '[aout]';
+  if (!opts.preview) for (const id of new Set(sound.cues.map(c => c.assetId))) { const a = docs.get('asset', id); if (a) docs.put('asset', { id, usage: [...new Set([...(a.usage || []), story.id])] }); }
+  if (opts.preview) {
+    // Section preview: half resolution, fast preset, only the requested range — not stored as a render version.
+    const pv = path.join(dir, `preview-${Date.now()}.mp4`);
+    const st = Math.max(0, opts.preview.start), du = Math.min(nar.duration - st, Math.max(1, opts.preview.end - opts.preview.start));
+    const vf = filters.map(f => f.replace(/\[vout\]$/, '[vfull];[vfull]scale=540:960[vout]'));
+    await ffmpeg([...inputs, '-filter_complex', vf.join(';'), '-map', '[vout]', '-map', audioMap, '-ss', st.toFixed(2), '-t', du.toFixed(2), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', pv], st + du, pct => report(10 + pct * 0.88, `Preview ${Math.round(pct)}%`));
+    return { preview: mediaUrl(pv), start: st, duration: du, sound };
   }
   const out = path.join(dir, `render-v${version}-${prof.name}.mp4`);
   const subArgs: string[] = captionMode === 'soft' ? ['-i', abs(nar.srt)] : [];
@@ -521,15 +557,17 @@ export async function render(story: Doc, report: Report) {
     ...(captionMode === 'soft' ? ['-map', `${idx}:s`, '-c:s', 'mov_text'] : []),
     '-c:v', 'libx264', '-preset', s.runner.priority === 'speed' ? 'veryfast' : 'medium', '-crf', '20', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac', '-b:a', '192k', '-t', nar.duration.toFixed(3), '-movflags', '+faststart', out];
+  if (process.env.LV_RENDER_DUMP) writeFileSync(process.env.LV_RENDER_DUMP, JSON.stringify(args, null, 1)); // diagnostics: exact FFmpeg invocation
   report(10, `Encoding ${prof.name} ${W}×${H} — ${N} shots`);
   const t0 = Date.now();
   await ffmpeg(args, nar.duration, pct => report(10 + pct * 0.88, `Encoding ${Math.round(pct)}%`));
   const p = await probe(out);
   const integrity = { durationOk: Math.abs(p.duration - nar.duration) < 1, hasVideo: !!p.video, hasAudio: !!p.audio, resolutionOk: p.video?.width === W && p.video?.height === H };
   if (!integrity.hasVideo || !integrity.hasAudio) throw new Error('Output integrity check failed: missing stream');
+  if (Object.keys(failCount).length) { const cur = docs.get('story', story.id)!; docs.put('story', { id: story.id, footage: { ...cur.footage, candidates: cur.footage.candidates.map((c: any) => failCount[c.id] ? { ...c, downloadFailures: failCount[c.id], lastDownloadError: assetErrors.find(e => e.candidateId === c.id)?.error } : c) } }); }
   const transitions = [...new Set(shots.slice(0, -1).map(x => x.transition))];
   const musicInfo = music ? { assetId: music.id, title: music.title, license: music.license, author: music.attribution, sourceUrl: music.sourceUrl, bedLufs: s.editor.musicLufs, gainDb: musicGain, ducking: 'sidechain compressor keyed by narration' } : null;
-  docs.put('story', { id: story.id, renders: [{ version, at: new Date().toISOString(), file: mediaUrl(out), profile: prof.name, width: W, height: H, duration: +p.duration.toFixed(2), size: p.size, encodeSec: Math.round((Date.now() - t0) / 1000), captionMode, captionBoxes: captionBoxes.map((b, k) => ({ cue: k, x: b.x, y: b.y, w: b.w, h: b.h, fontSize: b.fontSize })), syncMethod, transitions: N > 1 ? transitions.join(', ') : 'none', shotCount: N, avgShot: +(nar.duration / N).toFixed(2), callouts: callouts.length, music: musicInfo, assetErrors, scenes, integrity, scriptVersion: sc.version, narrationVersion: nar.version }] });
+  docs.put('story', { id: story.id, renders: [{ version, at: new Date().toISOString(), file: mediaUrl(out), profile: prof.name, width: W, height: H, duration: +p.duration.toFixed(2), size: p.size, encodeSec: Math.round((Date.now() - t0) / 1000), captionMode, captionBoxes: captionBoxes.map((b, k) => ({ cue: k, x: b.x, y: b.y, w: b.w, h: b.h, fontSize: b.fontSize })), syncMethod, transitions: N > 1 ? transitions.join(', ') : 'none', shotCount: N, avgShot: +(nar.duration / N).toFixed(2), callouts: callouts.length, music: musicInfo, sound: { intensity: sound.intensity, cues: sound.cues, silences: sound.silences, skipped: sound.skipped }, transitionStyle: story.editStyle?.transitions || s.editor.transitions, assetErrors, scenes, integrity, scriptVersion: sc.version, narrationVersion: nar.version }] });
   events.log(assetErrors.length ? 'warn' : 'success', 'render', `Rendered v${version} (${(p.size / 1e6).toFixed(1)} MB, ${p.duration.toFixed(1)}s, ${N} shots, ${transitions.length} transition styles, captions ${captionMode}${music ? ', music ducked' : ''}${assetErrors.length ? `, ${assetErrors.length} asset(s) failed` : ''})`, story.id);
 }
 

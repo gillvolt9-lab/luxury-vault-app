@@ -39,7 +39,7 @@ export default function AssetsPage() {
   return (
     <Page title="Asset Library" subtitle="Owned and licensed media, deduplicated by content hash, with a rights ledger and usage history."
       actions={<><input ref={input} type="file" multiple accept="video/*,image/*,audio/*" className="hidden" onChange={e => upload(e.target.files)} /><Button variant="primary" icon={uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />} disabled={!!uploading} onClick={() => input.current?.click()}>{uploading ? `Importing ${uploading}` : 'Import media'}</Button></>}>
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'library', label: 'Library', count: q.data?.length }, { id: 'ledger', label: 'Rights ledger' }, { id: 'music', label: 'Find music' }]} />
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'library', label: 'Library', count: q.data?.length }, { id: 'ledger', label: 'Rights ledger' }, { id: 'music', label: 'Find audio' }]} />
       {tab === 'music' ? <MusicFinder onImported={q.reload} /> : tab === 'library' ? (
         <div className="grid grid-cols-[1fr_320px] gap-4 items-start">
           <div className="space-y-3" onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={e => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files); }}>
@@ -111,17 +111,24 @@ function AssetDetail({ a, titleOf, onDone, onDelete }: { a: any; titleOf: (id: s
 }
 
 function MusicFinder({ onImported }: { onImported: () => void }) {
+  const [kind, setKind] = useState<'music' | 'sfx'>('music');
   const [q, setQ] = useState('cinematic ambient music');
   const [term, setTerm] = useState(q);
-  const res = useApi<any[]>(`/api/music/search?q=${encodeURIComponent(term)}`);
+  const [category, setCategory] = useState('engine');
+  const res = useApi<any[]>(`/api/music/search?q=${encodeURIComponent(term)}&kind=${kind}`);
+  const switchKind = (k: 'music' | 'sfx') => { setKind(k); const d = k === 'music' ? 'cinematic ambient music' : 'engine'; setQ(d); setTerm(d); };
   return (
-    <Card title="Licensed music from Wikimedia Commons" subtitle="Only Creative Commons BY / BY-SA / CC0 and public-domain tracks can be imported; the license is re-verified on Commons before download. Attribution is added to video descriptions automatically.">
-      <form className="flex gap-2 mb-3" onSubmit={e => { e.preventDefault(); setTerm(q); }}><input className="input flex-1" value={q} onChange={e => setQ(e.target.value)} aria-label="Search music" /><Button type="submit">Search</Button></form>
-      <Async q={res} rows={4} empty={d => !d.length && <Empty title="No tracks found">Try “cinematic”, “ambient”, “piano” or “orchestral”.</Empty>}>
+    <Card title="Licensed audio from Wikimedia Commons" subtitle="Audio is synced to picture, so only CC0, public-domain and CC BY tracks are accepted (ShareAlike would bind the whole video). The license is re-verified on Commons before download; attribution goes into the description automatically; duplicates are never downloaded twice.">
+      <div className="flex gap-2 mb-3 flex-wrap">
+        <Segmented value={kind} onChange={switchKind} options={[{ id: 'music', label: 'Music beds' }, { id: 'sfx', label: 'Sound effects' }]} />
+        <form className="flex gap-2 flex-1 min-w-64" onSubmit={e => { e.preventDefault(); setTerm(q); }}><input className="input flex-1" value={q} onChange={e => setQ(e.target.value)} aria-label="Search audio" /><Button type="submit">Search</Button></form>
+        {kind === 'sfx' && <select className="input w-40" value={category} onChange={e => setCategory(e.target.value)} aria-label="Effect category">{['engine', 'ambience', 'mechanical', 'whoosh', 'impact', 'riser', 'shimmer'].map(c => <option key={c}>{c}</option>)}</select>}
+      </div>
+      <Async q={res} rows={4} empty={d => !d.length && <Empty title="Nothing found">{kind === 'music' ? 'Try “cinematic”, “ambient”, “piano” or “orchestral”.' : 'Try “engine”, “V12”, “city ambience”, “clock ticking”.'}</Empty>}>
         {d => <div className="space-y-1">{d.map((t: any) => (
           <div key={t.id} className="grid grid-cols-[1fr_auto] gap-3 items-center py-2 border-b border-line last:border-0">
             <div className="min-w-0"><div className="text-[12.5px] truncate">{t.title}</div><div className="text-[11px] text-ink-3 truncate">{t.author} · {t.license} · {fmt.dur(t.duration)} · {fmt.bytes(t.bytes)}</div><audio src={t.downloadUrl} controls preload="none" className="h-7 mt-1 w-full max-w-md" /></div>
-            {t.rights === 'cleared' ? <ActionButton size="sm" variant="primary" action={() => api('/api/music/import', { body: { file: t.file } })} success="Imported to the library (tagged music)" onDone={onImported}>Import</ActionButton> : <Badge tone="bad">{t.license}</Badge>}
+            {t.imported ? <Badge tone="ok">In library</Badge> : t.rights === 'cleared' ? <ActionButton size="sm" variant="primary" action={() => api('/api/music/import', { body: { file: t.file, kind, category } })} success={kind === 'sfx' ? `Imported as a ${category} effect` : 'Imported to the library (tagged music)'} onDone={onImported}>Import</ActionButton> : <span title={/sa/i.test(t.license) ? 'ShareAlike would apply to the whole video' : 'Not cleared'}><Badge tone="bad">{t.license}{/sa/i.test(t.license) ? ' · ShareAlike' : ''}</Badge></span>}
           </div>))}</div>}
       </Async>
     </Card>

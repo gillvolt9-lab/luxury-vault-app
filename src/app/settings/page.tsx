@@ -35,6 +35,9 @@ export default function SettingsPage() {
           <Card title="Editing & music" subtitle="Applies to new renders">
             <div className="space-y-3">
               <Field label="Music bed" hint="Automatic uses a rights-cleared library track tagged “music”; with none imported, videos are narration-only."><Segmented value={st.editor.music} onChange={v => save('editor', { music: v })} options={[{ id: 'auto', label: 'Automatic' }, { id: 'manual', label: 'Per video only' }, { id: 'off', label: 'Off' }]} /></Field>
+              <Field label="Sound design (default)" hint="Per-video overrides live in the Video Editor"><Segmented value={st.editor.sfx} onChange={v => save('editor', { sfx: v })} options={['off', 'subtle', 'balanced', 'cinematic'].map(x => ({ id: x, label: x[0].toUpperCase() + x.slice(1) }))} /></Field>
+              <Field label="Transitions (default)" hint="Auto chooses the least distracting style for the subject"><Segmented value={st.editor.transitions} onChange={v => save('editor', { transitions: v })} options={['auto', 'clean', 'cinematic', 'dynamic'].map(x => ({ id: x, label: x[0].toUpperCase() + x.slice(1) }))} /></Field>
+              <Field label="Music ducking"><Segmented value={st.editor.duck} onChange={v => save('editor', { duck: v })} options={['light', 'normal', 'strong'].map(x => ({ id: x, label: x[0].toUpperCase() + x.slice(1) }))} /></Field>
               <Field label="Music level" hint="Bed loudness before ducking; the narration is mastered to -14 LUFS"><select className="input" value={st.editor.musicLufs} onChange={e => save('editor', { musicLufs: +e.target.value })}>{[-20, -22, -24, -26, -28, -30, -34, -38].map(v => <option key={v} value={v}>{v} LUFS{v === -26 ? ' (default)' : v >= -22 ? ' (prominent)' : v <= -34 ? ' (subtle)' : ''}</option>)}</select></Field>
             </div>
           </Card>

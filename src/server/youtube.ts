@@ -117,3 +117,27 @@ export async function analytics(ids: string[], since: string) {
   const d = await api(`${ANALYTICS}/v2/reports?${q}`);
   return (d.rows || []).map((r: any[]) => ({ id: r[0], analyticsViews: r[1], watchMinutes: r[2], avgViewDuration: r[3], avgViewPercentage: r[4], subscribersGained: r[5], subscribersLost: r[6] }));
 }
+
+/** Channel-level YouTube Analytics report (owner data, yt-analytics.readonly). Returns column headers + rows exactly as the API sends them. */
+export async function channelReport(opts: { startDate: string; endDate: string; metrics: string; dimensions?: string; filters?: string; sort?: string; maxResults?: number }) {
+  const q = new URLSearchParams({ ids: 'channel==MINE', startDate: opts.startDate, endDate: opts.endDate, metrics: opts.metrics, ...(opts.dimensions ? { dimensions: opts.dimensions } : {}), ...(opts.filters ? { filters: opts.filters } : {}), ...(opts.sort ? { sort: opts.sort } : {}), ...(opts.maxResults ? { maxResults: String(opts.maxResults) } : {}) });
+  const d = await api(`${ANALYTICS}/v2/reports?${q}`);
+  return { columns: (d.columnHeaders || []).map((c: any) => c.name as string), rows: (d.rows || []) as any[][] };
+}
+
+/** Every video on the channel (uploads playlist, paginated) with public statistics from the Data API. */
+export async function channelVideos(max = 200) {
+  const ch = await api(`${API}/youtube/v3/channels?part=contentDetails,statistics&mine=true`);
+  const uploads = ch.items?.[0]?.contentDetails?.relatedPlaylists?.uploads;
+  if (!uploads) return { channel: ch.items?.[0]?.statistics || null, videos: [] };
+  const ids: string[] = [];
+  let page = '';
+  do {
+    const p = await api(`${API}/youtube/v3/playlistItems?part=contentDetails&maxResults=50&playlistId=${uploads}${page ? `&pageToken=${page}` : ''}`);
+    ids.push(...(p.items || []).map((i: any) => i.contentDetails.videoId));
+    page = p.nextPageToken || '';
+  } while (page && ids.length < max);
+  const out: any[] = [];
+  for (let i = 0; i < ids.length; i += 50) out.push(...await videos(ids.slice(i, i + 50)));
+  return { channel: ch.items?.[0]?.statistics || null, videos: out };
+}
