@@ -25,7 +25,10 @@ export const DEFAULT_SETTINGS = {
     maxCategoryShare: 0.35, // diversity control: no category above this share of the last 20
     evergreenRatio: 0.5,
   },
-  llm: { provider: 'ollama' as 'ollama' | 'openai', model: 'qwen3.5:9b', openaiModel: 'gpt-4o-mini', ollamaUrl: 'http://127.0.0.1:11434' },
+  // AI routing. External providers are off until the owner saves a key AND enables them (data leaves the Mac).
+  llm: { provider: 'ollama' as 'ollama' | 'openai' | 'gemini' | 'nvidia', model: 'qwen3.5:9b', openaiModel: 'gpt-4o-mini', geminiModel: 'gemini-2.5-flash', nvidiaModel: 'meta/llama-3.3-70b-instruct', ollamaUrl: 'http://127.0.0.1:11434',
+    enabled: { openai: false, gemini: false, nvidia: false } as Record<string, boolean>, routes: { research: 'default', script: 'default', package: 'default', analysis: 'default' } as Record<string, string>,
+    fallback: false, timeoutSec: 180, maxRetries: 2 },
   // Kokoro am_adam is the channel voice. macOS `say` is only a labelled, opt-in fallback (QC blocks it by default).
   voice: { provider: 'kokoro' as 'kokoro' | 'macos_say', kokoroVoice: 'am_adam', kokoroSpeed: 1.0, fallback: 'block' as 'block' | 'macos_say', voice: 'Daniel', rate: 175, targetLufs: -14, requireKokoro: true },
   captions: { theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 4, maxChars: 26, burnIn: true, safeBottomPct: 22, safeTopPct: 12, safeRightPct: 14, fontSize: 64, font: 'Avenir Next Demi Bold', textColor: '#F5F5F5', highlightColor: '#E9C46A', highlight: true, panelOpacity: 0.45, minSyncPct: 0.85 },
@@ -72,6 +75,14 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
     if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${key} must be between ${min} and ${max}`);
     (r as any)[key] = v;
   }
+  const l = cur.llm;
+  const P = ['ollama', 'openai', 'gemini', 'nvidia'];
+  if (!P.includes(l.provider)) throw new Error('Unknown AI provider');
+  for (const [t, v] of Object.entries(l.routes || {})) if (!['research', 'script', 'package', 'analysis'].includes(t) || !['default', ...P].includes(String(v))) throw new Error(`Invalid route for ${t}`);
+  for (const k of Object.keys(l.enabled || {})) if (!['openai', 'gemini', 'nvidia'].includes(k)) throw new Error(`Unknown provider ${k}`);
+  for (const [k, lo, hi] of [['timeoutSec', 10, 900], ['maxRetries', 0, 5]] as const) { const v = Number(l[k]); if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); l[k] = v; }
+  if (patch.llm?.routes) l.routes = { ...DEFAULT_SETTINGS.llm.routes, ...(getSettings().llm as any).routes, ...patch.llm.routes };
+  if (patch.llm?.enabled) l.enabled = { ...(getSettings().llm as any).enabled, ...patch.llm.enabled };
   const pb = cur.publishing;
   if (!['dry_run', 'live'].includes(pb.mode) || !['private', 'unlisted', 'public'].includes(pb.privacy)) throw new Error('Invalid publishing settings');
   if (patch.publishing && 'mode' in patch.publishing) {

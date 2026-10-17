@@ -5,7 +5,7 @@ import { mkdirSync, existsSync, readFileSync, writeFileSync, statSync, rmSync } 
 import { createHash } from 'node:crypto';
 import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError } from './db';
 import { getSettings } from './settings';
-import { llmJson } from './llm';
+import { llmJson, provenance } from './llm';
 import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download } from './sources';
 import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit';
 import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
@@ -67,7 +67,7 @@ export async function discover(report: Report) {
 export async function research(story: Doc, report: Report) {
   report(5, 'Locating subject');
   const plan = await llmJson<{ entity: string; queries: string[]; angle: string }>(
-    `Story headline: "${story.title}".\nReturn JSON {"entity": the single most specific luxury subject (brand+model/place), "queries": 2 short web search queries to research it, "angle": one-sentence story angle for a 45-second luxury short}.`, { storyId: story.id, temperature: 0.2 });
+    `Story headline: "${story.title}".\nReturn JSON {"entity": the single most specific luxury subject (brand+model/place), "queries": 2 short web search queries to research it, "angle": one-sentence story angle for a 45-second luxury short}.`, { storyId: story.id, temperature: 0.2, task: 'research' });
   const sources: any[] = [];
   if (story.source?.url) {
     report(15, 'Reading original article');
@@ -84,7 +84,7 @@ export async function research(story: Doc, report: Report) {
   report(60, 'Extracting claims');
   const corpus = sources.map(s => `[${s.id}] (${s.publisher}) ${s.title}\n${s.text.slice(0, 2500)}`).join('\n\n');
   const ex = await llmJson<{ claims: { text: string; sources: string[]; contradicts?: string }[]; summary: string }>(
-    `Extract 6-10 specific, checkable factual claims useful for a short video about "${plan.entity}". Use ONLY the sources below. For each claim list the source ids that state it. If sources disagree, set "contradicts" to a short note.\nReturn JSON {"claims":[{"text":"...","sources":["s1"],"contradicts":""}],"summary":"2 sentences"}.\n\nSOURCES:\n${corpus}`, { storyId: story.id, temperature: 0.1 });
+    `Extract 6-10 specific, checkable factual claims useful for a short video about "${plan.entity}". Use ONLY the sources below. For each claim list the source ids that state it. If sources disagree, set "contradicts" to a short note.\nReturn JSON {"claims":[{"text":"...","sources":["s1"],"contradicts":""}],"summary":"2 sentences"}.\n\nSOURCES:\n${corpus}`, { storyId: story.id, temperature: 0.1, task: 'research' });
   report(85, 'Scoring evidence');
   const claims = (ex.claims || []).map((c, i) => {
     const supporting = sources.filter(s => coverage(c.text, `${s.title} ${s.text}`) >= 0.6);
@@ -98,7 +98,7 @@ export async function research(story: Doc, report: Report) {
     const explanation = [`${supporting.length} source(s) contain this claim${primary ? ', including a primary/encyclopedic source' : ''}.`, missingNums.length ? `Numbers not found in any source: ${missingNums.join(', ')}.` : nums.length ? 'All numbers match source text.' : '', c.contradicts ? `Contradiction: ${c.contradicts}` : ''].filter(Boolean).join(' ');
     return { id: `c${i + 1}`, text: c.text, cited: c.sources, supportedBy: supporting.map(s => s.id), confidence: +confidence.toFixed(2), numbersOk: !missingNums.length, contradiction: c.contradicts || null, explanation, review: confidence >= 0.6 ? 'auto' : 'pending' };
   });
-  const snapshot = { at: new Date().toISOString(), entity: plan.entity, angle: plan.angle, summary: ex.summary, sources: sources.map(({ text, ...s }) => ({ ...s, excerpt: text.slice(0, 600) })), claims };
+  const snapshot = { at: new Date().toISOString(), generatedBy: provenance(story.id, 'research'), entity: plan.entity, angle: plan.angle, summary: ex.summary, sources: sources.map(({ text, ...s }) => ({ ...s, excerpt: text.slice(0, 600) })), claims };
   docs.put('story', { id: story.id, research: snapshot, researchSnapshots: [...(story.researchSnapshots || []), { at: snapshot.at, claims: claims.length, sources: sources.length }], angle: story.angle || plan.angle });
   events.log('success', 'research', `Research: ${claims.length} claims from ${sources.length} sources (${claims.filter(c => c.review === 'pending').length} need review)`, story.id);
 }
@@ -117,21 +117,21 @@ export async function script(story: Doc, report: Report) {
 Subject: ${story.research?.entity || story.title}. Angle: ${story.angle || story.research?.angle}.
 Use ONLY these verified facts (do not invent numbers):\n- ${facts.join('\n- ')}
 Voice: sophisticated, cinematic, precise; no hype words. Never use: ${s.brand.bannedPhrases.join('; ')}.
-Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${story.hookStyle ? `written as a ${story.hookStyle} hook` : 'a question or striking statement'}","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"1-3 sentences","visual":"what is on screen","query":"specific footage search e.g. 'Patek Philippe 5270 dial close-up'"}],"ending":"1-2 sentences with a closing prompt"}. 3-5 sections.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`, { storyId: story.id, temperature: 0.8 });
+Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${story.hookStyle ? `written as a ${story.hookStyle} hook` : 'a question or striking statement'}","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"1-3 sentences","visual":"what is on screen","query":"specific footage search e.g. 'Patek Philippe 5270 dial close-up'"}],"ending":"1-2 sentences with a closing prompt"}. 3-5 sections.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`, { storyId: story.id, temperature: 0.8, task: 'script' });
   if (!out.hook || !Array.isArray(out.sections) || !out.sections.length) throw new Error('Model returned an incomplete script');
   report(70, 'Analyzing structure');
   let analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
   // Self-correction: models sometimes add figures from memory. Ask for a rewrite (max 2) naming the unverified figures.
   for (let attempt = 1; attempt <= 2 && (analysis.unsupportedNumbers.length || analysis.banned.length); attempt++) {
     report(70 + attempt * 5, `Removing unverified figures (${analysis.unsupportedNumbers.join(', ')})`);
-    const fixed = await llmJson<any>(`Rewrite this script JSON keeping the same structure and voice. Remove or rephrase every sentence containing these unverified figures: ${analysis.unsupportedNumbers.join(', ') || 'none'}. Remove these phrases: ${analysis.banned.join('; ') || 'none'}. Do not introduce any number that is not in this verified list:\n- ${facts.join('\n- ')}\n\nSCRIPT JSON:\n${JSON.stringify(out)}`, { storyId: story.id, temperature: 0.3 });
+    const fixed = await llmJson<any>(`Rewrite this script JSON keeping the same structure and voice. Remove or rephrase every sentence containing these unverified figures: ${analysis.unsupportedNumbers.join(', ') || 'none'}. Remove these phrases: ${analysis.banned.join('; ') || 'none'}. Do not introduce any number that is not in this verified list:\n- ${facts.join('\n- ')}\n\nSCRIPT JSON:\n${JSON.stringify(out)}`, { storyId: story.id, temperature: 0.3, task: 'script' });
     if (!fixed.hook || !Array.isArray(fixed.sections) || !fixed.sections.length) break;
     Object.assign(out, fixed);
     analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
     events.log('info', 'script', `Self-correction pass ${attempt}: ${analysis.unsupportedNumbers.length ? `still unverified: ${analysis.unsupportedNumbers.join(', ')}` : 'all figures verified'}`, story.id);
   }
   const version = (story.scripts?.length || 0) + 1;
-  docs.put('story', { id: story.id, scripts: [...(story.scripts || []), { version, at: new Date().toISOString(), author: 'ai', ...out, analysis }], scriptVersion: version });
+  docs.put('story', { id: story.id, scripts: [...(story.scripts || []), { version, at: new Date().toISOString(), author: 'ai', generatedBy: provenance(story.id, 'script'), ...out, analysis }], scriptVersion: version });
   events.log(analysis.issues.length ? 'warn' : 'success', 'script', `Script v${version}: ${analysis.words} words, ~${analysis.runtimeSec}s, ${analysis.issues.length} issue(s)`, story.id);
 }
 
@@ -712,7 +712,7 @@ export async function pkg(story: Doc, report: Report) {
 Script: ${narrationText(sc)}
 Verified facts (use only these, never invent numbers): ${facts.join(' | ')}
 Rules: front-load the subject name; be specific and intriguing, not clickbait; no ALL CAPS; at most ONE emoji per title and only if it genuinely fits (most titles should have none); never claim anything not in the script.
-Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it works"}],"opening":"one engaging first line","learn":"1-2 sentences on what the viewer discovers","cta":"one short relevant call to action","hashtags":["3 to 5 specific hashtags without #"],"tags":["8 to 12 search phrases people would type, lowercase"]}`, { storyId: story.id, temperature: 0.7 });
+Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it works"}],"opening":"one engaging first line","learn":"1-2 sentences on what the viewer discovers","cta":"one short relevant call to action","hashtags":["3 to 5 specific hashtags without #"],"tags":["8 to 12 search phrases people would type, lowercase"]}`, { storyId: story.id, temperature: 0.7, task: 'package' });
   // Every figure shown to viewers (titles, thumbnail text, description) must come from verified research.
   const verifiedNums = new Set(numbersIn(verifiedClaims(story).join(' ')));
   const unverified = (t: string) => numbersIn(t).filter(n => !verifiedNums.has(n));
@@ -786,7 +786,7 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
     { check: 'Footage credited', ok: credits.length > 0 || !used.length },
     { check: 'Thumbnail text differs from the title', ok: thumbText.toLowerCase() !== titles[0].text.toLowerCase() },
   ];
-  docs.put('story', { id: story.id, package: { at: new Date().toISOString(), titles, title: titles[0].text, description, hashtags, tags, categoryId: YT_CATEGORY[story.category] || '22', madeForKids: false, containsSyntheticMedia: false, defaultLanguage: 'en', thumbnails: thumbs, thumbnail: thumbs[0]?.file, thumbText, consistency, renderVersion: r.version } });
+  docs.put('story', { id: story.id, package: { at: new Date().toISOString(), generatedBy: provenance(story.id, 'package'), titles, title: titles[0].text, description, hashtags, tags, categoryId: YT_CATEGORY[story.category] || '22', madeForKids: false, containsSyntheticMedia: false, defaultLanguage: 'en', thumbnails: thumbs, thumbnail: thumbs[0]?.file, thumbText, consistency, renderVersion: r.version } });
   events.log('success', 'package', `Publishing package ready: ${titles.length} titles, ${tags.length} tags, ${thumbs.length} thumbnail concepts`, story.id);
 }
 

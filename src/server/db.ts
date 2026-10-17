@@ -70,6 +70,7 @@ export function redact(s: string) {
     .replace(/\b(key|token|secret|client_secret|access_token|refresh_token|code|password)=([^&\s"']+)/gi, '$1=[redacted]')
     .replace(/("(?:access_token|refresh_token|client_secret|id_token)"\s*:\s*")[^"]+"/gi, '$1[redacted]"')
     .replace(/Bearer\s+[\w\-.~+/]+=*/g, 'Bearer [redacted]')
+    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|nvapi-[A-Za-z0-9_-]{12,})/g, '[redacted-key]')
     .replace(/\bya29\.[\w\-]+/g, '[redacted]')
     .replace(/\bsk-[A-Za-z0-9_-]{10,}/g, '[redacted]')
     .replace(/\bAIza[\w-]{30,}/g, '[redacted]');

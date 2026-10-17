@@ -1,11 +1,15 @@
 'use client';
+import { Providers } from '@/components/Providers';
 import { useState } from 'react';
 import { KeyRound, Check } from 'lucide-react';
 import { api, useApi } from '@/lib/api';
 import { Page, Card, Button, ActionButton, Badge, Async, Field, Toggle, Segmented, ChipEditor, useToast, Notice, Modal } from '@/components/ui';
 
 const KEYS = [
-  { k: 'OPENAI_API_KEY', label: 'OpenAI API key', hint: 'Only needed if you switch the AI provider to OpenAI' },
+  { k: 'OPENAI_API_KEY', label: 'OpenAI API key', hint: 'Optional — enable OpenAI under AI providers after saving' },
+  { k: 'GEMINI_API_KEY', label: 'Google Gemini API key', hint: 'Optional — from aistudio.google.com/apikey' },
+  { k: 'NVIDIA_API_KEY', label: 'NVIDIA API key', hint: 'Optional — from build.nvidia.com (starts with nvapi-)' },
+  { k: 'RESEND_API_KEY', label: 'Resend API key (email alerts)', hint: 'Optional — from resend.com; enables email notifications' },
   { k: 'PEXELS_API_KEY', label: 'Pexels API key', hint: 'Free key from pexels.com/api — enables licensed stock footage' },
   { k: 'YOUTUBE_API_KEY', label: 'YouTube Data API key', hint: 'Optional reference-only footage search (never used in renders)' },
 ];
@@ -20,7 +24,7 @@ export default function SettingsPage() {
     <Page title="Settings" subtitle="AI provider, credentials, brand rules and notifications. Credentials are stored in the macOS Keychain, never in the app database.">
       <Async q={s} rows={6}>{st => (
         <div className="grid grid-cols-2 gap-4 items-start">
-          <AI st={st} save={save} models={diag.data?.llm.models || []} />
+          <div className="col-span-2"><Providers st={st} save={save} onKeys={() => secrets.reload()} /></div>
           <Card title={<span className="flex items-center gap-2"><KeyRound className="w-4 h-4 text-gold" />API keys</span>}>
             <div className="space-y-4">{KEYS.map(x => <KeyRow key={x.k} {...x} status={secrets.data?.[x.k]} onDone={() => { secrets.reload(); diag.reload(); }} />)}</div>
           </Card>
@@ -50,22 +54,6 @@ export default function SettingsPage() {
         </div>
       )}</Async>
     </Page>
-  );
-}
-
-function AI({ st, save, models }: any) {
-  const [l, setL] = useState(st.llm);
-  return (
-    <Card title="AI provider">
-      <div className="space-y-4">
-        <Field label="Provider"><Segmented value={l.provider} onChange={v => setL({ ...l, provider: v })} options={[{ id: 'ollama', label: 'Ollama (local, free)' }, { id: 'openai', label: 'OpenAI (paid)' }]} /></Field>
-        {l.provider === 'ollama' ? <>
-          <Field label="Model" hint="Models pulled into Ollama on this Mac"><select className="input" value={l.model} onChange={e => setL({ ...l, model: e.target.value })}>{[...new Set([l.model, ...models])].map((m: string) => <option key={m}>{m}</option>)}</select></Field>
-          <Field label="Ollama URL"><input className="input font-mono text-[12px]" value={l.ollamaUrl} onChange={e => setL({ ...l, ollamaUrl: e.target.value })} /></Field>
-        </> : <Field label="OpenAI model" hint="Spend is tracked against the runner’s monthly and per-video budgets"><select className="input" value={l.openaiModel} onChange={e => setL({ ...l, openaiModel: e.target.value })}><option>gpt-4o-mini</option><option>gpt-4o</option></select></Field>}
-        <div className="flex justify-end"><Button variant="primary" disabled={JSON.stringify(l) === JSON.stringify(st.llm)} onClick={() => save('llm', l)}>Save</Button></div>
-      </div>
-    </Card>
   );
 }
 
