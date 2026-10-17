@@ -19,6 +19,11 @@ export const DEFAULT_SETTINGS = {
     monthlyBudgetUsd: 25,
     perVideoBudgetUsd: 2,
     format: 'shorts' as 'shorts' | 'landscape',
+    // A slot that passes before its video is ready: move it to the next free slot, or unschedule and alert.
+    missedSlotPolicy: 'next_free_slot' as 'next_free_slot' | 'unschedule',
+    // After this many failed jobs in a row: 'pause' stops the runner and alerts (work is kept); 'continue' skips the story.
+    failurePolicy: 'pause' as 'pause' | 'continue', failureThreshold: 3,
+    retentionDays: 30,
   },
   goals: {
     topics: ['luxury watches', 'supercars', 'luxury hotels', 'superyachts', 'private islands', 'haute couture', 'fine jewelry', 'luxury real estate'],
@@ -83,6 +88,9 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   for (const [k, lo, hi] of [['timeoutSec', 10, 900], ['maxRetries', 0, 5]] as const) { const v = Number(l[k]); if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); l[k] = v; }
   if (patch.llm?.routes) l.routes = { ...DEFAULT_SETTINGS.llm.routes, ...(getSettings().llm as any).routes, ...patch.llm.routes };
   if (patch.llm?.enabled) l.enabled = { ...(getSettings().llm as any).enabled, ...patch.llm.enabled };
+  if (!['next_free_slot', 'unschedule'].includes(r.missedSlotPolicy)) throw new Error('Invalid missed-slot policy');
+  if (!['pause', 'continue'].includes(r.failurePolicy)) throw new Error('Invalid failure policy');
+  for (const [k, lo, hi] of [['failureThreshold', 1, 20], ['retentionDays', 7, 365]] as const) { const v = Number((r as any)[k]); if (!Number.isInteger(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); (r as any)[k] = v; }
   const pb = cur.publishing;
   if (!['dry_run', 'live'].includes(pb.mode) || !['private', 'unlisted', 'public'].includes(pb.privacy)) throw new Error('Invalid publishing settings');
   if (patch.publishing && 'mode' in patch.publishing) {

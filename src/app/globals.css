@@ -34,6 +34,10 @@ body { overflow: hidden; }
 :focus-visible { outline: 2px solid var(--color-gold); outline-offset: 2px; border-radius: 6px; }
 
 @layer components {
+  /* Link styled as a button (same look as <Button>) for navigation actions. */
+  .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap bg-surface-3 border border-line-2 text-ink hover:bg-[#222225] h-8.5 px-3.5 text-[12.5px]; }
+  .btn-sm { @apply h-7 px-2.5 text-[12px]; }
+  .btn-primary { @apply bg-gradient-to-b from-gold-2 to-gold text-gold-ink border-transparent hover:brightness-110; }
 .font-display { font-family: var(--font-display); letter-spacing: 0.01em; }
 .tabular { font-variant-numeric: tabular-nums; }
 .gold-text { background: linear-gradient(100deg, #b8913f, #f1d590 45%, #c9a14e); -webkit-background-clip: text; background-clip: text; color: transparent; }

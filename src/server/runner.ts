@@ -109,10 +109,11 @@ export async function tick() {
   // 1. Failed-slot recovery: a slot passed before the video was ready → move to the next free slot.
   const taken = new Set(stories.filter(x => x.slot && x.status !== 'published').map(x => x.slot));
   for (const st of stories.filter(x => x.slot && ACTIVE.includes(x.status) && Date.parse(x.slot) < now.getTime() - 10 * 60_000 && !x.publication)) {
-    const free = upcomingSlots(now).find(d => !taken.has(d.toISOString()));
+    const free = s.missedSlotPolicy === 'unschedule' ? undefined : upcomingSlots(now).find(d => !taken.has(d.toISOString()));
     docs.put('story', { id: st.id, slot: free?.toISOString() || null, missedSlots: [...(st.missedSlots || []), st.slot] });
-    events.log('warn', 'runner', `Missed slot ${st.slot}; rescheduled to ${free?.toISOString() || 'unscheduled'}`, st.id);
-    notify(st.title, 'Missed its slot and was rescheduled', 'onFailure');
+    if (free) taken.add(free.toISOString());
+    events.log('warn', 'runner', `Missed slot ${st.slot}; ${free ? `rescheduled to ${free.toISOString()}` : 'unscheduled (policy) — choose a new time in the Calendar'}`, st.id);
+    notify(st.title, free ? 'Missed its slot and was rescheduled' : 'Missed its slot — needs a new time', 'onFailure');
     if (free) taken.add(free.toISOString());
   }
   // 2. Fill slots whose production window has opened.

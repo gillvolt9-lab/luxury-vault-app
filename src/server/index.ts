@@ -16,7 +16,8 @@ import { syncChannel, channelSummary, retention, insights, validateExperiment, e
 import { youtubeDemand, youtubeQuota, YT_SEARCH_DAILY_LIMIT, commonsSearch, commonsLicense, commonsFileName, rightsForLicense, rightsForAudio, licenseTerms, download } from './sources';
 import { planSound, sfxLibrary, ensureGeneratedSfx, SFX_CATEGORIES, INTENSITIES } from './sfx';
 import { TRANSITION_STYLES } from './edit';
-import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage } from './runner';
+import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage, zonedToUtc } from './runner';
+import { lifecycle, LIFECYCLE } from './lifecycle';
 import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
 import { applyPronunciations, analyzeScript, tokens, toSrt, toVtt } from './text';
 
@@ -202,7 +203,8 @@ app.patch('/api/stories/:id', h(req => {
 }));
 app.post('/api/stories/:id/action', h(async req => {
   const st = story(P(req, 'id'));
-  const { action, stage, slot, feedback } = req.body;
+  const { action, stage, feedback } = req.body;
+  const slot = req.body.slot;
   const log = (m: string, lvl: any = 'info') => events.log(lvl, 'editorial', m, st.id);
   switch (action) {
     case 'start':
@@ -247,6 +249,14 @@ app.post('/api/stories/:id/action', h(async req => {
       log(`Re-run ${stage} requested`); break;
     }
     case 'schedule': {
+      // A wall-clock time from the Calendar is interpreted in the channel timezone (DST-safe), not this Mac's zone.
+      if (req.body.local) {
+        const m = String(req.body.local).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+        const [y, mo, d, hh, mi] = (m || []).slice(1).map(Number);
+        if (!m || mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate() || hh > 23 || mi > 59) throw new Error('Invalid local time');
+        req.body.slot = zonedToUtc(+m[1], +m[2], +m[3], +m[4], +m[5], getSettings().runner.timezone).toISOString();
+      }
+      const slot = req.body.slot;
       if (slot && Number.isNaN(Date.parse(slot))) throw new Error('Invalid date');
       if (slot && Date.parse(slot) < Date.now()) throw new Error('Slot is in the past');
       const iso = slot ? new Date(slot).toISOString() : null;
@@ -685,6 +695,31 @@ app.patch('/api/experiments/:id', h(req => {
   if (req.body.status === 'open') patch.status = 'open';
   for (const k of ['variantVideos', 'controlVideos']) if (k in req.body) patch[k] = validateExperiment({ ...x, ...req.body })[k as 'variantVideos'];
   return docs.put('experiment', { id: x.id, ...patch });
+}));
+// ---- Publishing calendar: one lifecycle for every entry, times in the channel timezone
+app.get('/api/calendar', h(req => {
+  const s = getSettings();
+  const from = Date.parse(String(req.query.from || '')) || Date.now() - 31 * 864e5, to = Date.parse(String(req.query.to || '')) || Date.now() + 62 * 864e5;
+  if (to - from > 400 * 864e5) throw new Error('Range too large');
+  const all = docs.list('story');
+  const entry = (st: any) => {
+    const js = jobs.list({ storyId: st.id, limit: 20 });
+    const lc = lifecycle(st, js, s.runner.state);
+    const at = st.publication?.publishedAt || st.publication?.publishAt || st.slot || null;
+    const failedJob = js.find(j => j.status === 'failed');
+    return { id: st.id, title: st.package?.title || st.title, category: st.category, thumbnail: st.package?.thumbnail || null, at, slot: st.slot || null, lifecycle: lc, ...LIFECYCLE[lc],
+      status: st.status, videoId: st.publication?.videoId || null, url: st.publication?.videoId ? `https://www.youtube.com/watch?v=${st.publication.videoId}` : null, qc: st.qc?.[0] ? { verdict: st.qc[0].verdict, score: st.qc[0].score } : null,
+      error: failedJob?.error || st.blockedReason || null, missedSlots: st.missedSlots || [] };
+  };
+  const dated = all.filter(st => { const at = st.publication?.publishedAt || st.publication?.publishAt || st.slot; return at && Date.parse(at) >= from && Date.parse(at) <= to; }).map(entry);
+  const taken = new Set(all.map(x => x.slot).filter(Boolean));
+  return {
+    timezone: s.runner.timezone, runnerState: s.runner.state, missedSlotPolicy: s.runner.missedSlotPolicy, maxUploadsPerDay: s.publishing.maxUploadsPerDay, publishingMode: s.publishing.mode, privacy: s.publishing.privacy,
+    entries: dated.sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!)),
+    openSlots: upcomingSlots(new Date(Math.max(from, Date.now())), Math.min(60, Math.ceil((to - Math.max(from, Date.now())) / 864e5))).filter(d => d.getTime() <= to && !taken.has(d.toISOString())).map(d => d.toISOString()),
+    unscheduled: all.filter(st => !st.slot && !st.publication && ['in_production', 'awaiting_approval', 'approved', 'blocked'].includes(st.status)).map(entry),
+    states: LIFECYCLE,
+  };
 }));
 app.get('/api/analytics', h(() => {
   const all = docs.list('story');
