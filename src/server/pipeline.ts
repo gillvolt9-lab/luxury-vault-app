@@ -273,6 +273,7 @@ export async function footage(story: Doc, report: Report) {
     if (!reject && c.kind === 'image' && c.width && c.height && Math.max(c.width, c.height) < minEdge) reject = `Too low resolution (${c.width}×${c.height})`;
     if (!reject && /\b(logo|icon|map|diagram|chart|signature|coat of arms)\b/i.test(c.text)) reject = 'Logo/diagram, not footage of the subject';
     if (!reject && /\b(cmc|modell|modello|maquette|miniature|scale model|model car|model kit|toy|replica|lego|die-?cast|figurine|1[:\/](8|12|18|24|32|43|64))\b/i.test(c.text)) reject = 'Scale model or replica, not the real subject';
+    if (!reject && /\b(counterfeit|fake|faked|copied|copy of|knock-?offs?|imitation|forg(ed|ery)|illegal(ly)?|seized|bootleg)\b/i.test(c.text)) reject = 'Counterfeit, copy or seized item — not the genuine subject';
     if (!reject && c.kind === 'video' && c.duration && c.duration < 2) reject = 'Clip shorter than 2s';
     const { text, ...rest } = c;
     return { ...rest, relevance: m.relevance, subject: m.subject, rejected: !!reject, rejectReason: reject, rejectedBy: prevRejected[c.id] ? 'user' : reject ? 'auto' : null, clipStart: c.kind === 'video' && c.duration ? +Math.min(c.duration * 0.1, 3).toFixed(1) : 0 };
@@ -361,7 +362,7 @@ export async function render(story: Doc, report: Report) {
       inputs.push('-f', 'lavfi', '-t', d.toFixed(3), '-i', `gradients=s=${W}x${H}:c0=0x0a0a0a:c1=0x3a2a10:c2=0x16100a:speed=0.03:rate=30:seed=${n + 1}`);
       filters.push(`[${n}:v]setsar=1,format=yuv420p[v${n}]`);
     }
-    scenes.push({ section: i, duration: +base.toFixed(2), visual: mat ? cand.source : 'brand-background', subject: mat ? cand.subject : null, title: mat ? cand.title : null, license: mat ? cand.license : null, clipStart: mat?.kind === 'video' ? cand.clipStart || 0 : null });
+    scenes.push({ section: i, sourceFile: mat ? mediaUrl(mat.file) : null, sourceKind: mat?.kind || null, duration: +base.toFixed(2), visual: mat ? cand.source : 'brand-background', subject: mat ? cand.subject : null, title: mat ? cand.title : null, license: mat ? cand.license : null, clipStart: mat?.kind === 'video' ? cand.clipStart || 0 : null });
   }
   const N = order.length;
   // Scenes without cleared footage get an original text graphic (the section heading) instead of a bare background.
@@ -465,6 +466,8 @@ export async function qc(story: Doc, report: Report) {
   add('Assets', 'Missing assets', missingScenes.length ? (missingScenes.length === r.scenes.length ? 'fail' : 'warn') : 'pass', missingScenes.length ? `Scene(s) ${missingScenes.map((x: any) => x.section + 1).join(', ')} rendered on the brand background (no cleared footage)` : 'Every scene used its selected footage', missingScenes, 12);
   const subjectScenes = r.scenes.filter((x: any) => x.subject === 'exact' || x.subject === 'brand');
   const subjDur = subjectScenes.reduce((acc: number, x: any) => acc + x.duration, 0) / r.scenes.reduce((acc: number, x: any) => acc + x.duration, 0);
+  const exactScenes = r.scenes.filter((x: any) => x.subject === 'exact').length;
+  if (subjectScenes.length && !exactScenes) add('Subject', 'Exact subject footage', 'warn', `All matched footage is brand-level (e.g. the model family), none shows the exact “${story.footage?.entity || story.research?.entity}” — review before publishing`, r.scenes.map((x: any) => x.title), 6);
   add('Subject', 'Subject coverage', subjDur >= 0.6 ? 'pass' : subjDur >= 0.3 ? 'warn' : 'fail', `${Math.round(subjDur * 100)}% of runtime shows footage matched to “${story.footage?.entity || story.research?.entity}” (${subjectScenes.filter((x: any) => x.subject === 'exact').length} exact, ${subjectScenes.filter((x: any) => x.subject === 'brand').length} brand-level)`, r.scenes.map((x: any) => ({ scene: x.section + 1, subject: x.subject, source: x.visual, title: x.title })), 15);
   const distinct = new Set(r.scenes.filter((x: any) => x.title).map((x: any) => x.title)).size;
   const usedScenes = r.scenes.filter((x: any) => x.title).length;
@@ -489,6 +492,11 @@ export async function qc(story: Doc, report: Report) {
     }
   } else add('Subject', 'Visual subject check (AI)', 'skipped', 'Multimodal review disabled in settings');
   const a = sc?.analysis;
+  // Viewer-facing metadata gets the same evidence rule as the narration (URLs and credits excluded).
+  const vNums = new Set(numbersIn(verifiedClaims(story).join(' ')));
+  const pkgText = story.package ? [story.package.title, story.package.thumbText, story.package.description.split('\n').filter((l: string) => !/https?:\/\/|^•/.test(l)).join(' ')].join(' ') : '';
+  const badMeta = [...new Set(numbersIn(pkgText))].filter(n => !vNums.has(n));
+  add('Narrative', 'Metadata facts', badMeta.length ? 'fail' : 'pass', badMeta.length ? `Title/thumbnail/description contain figures not in verified research: ${badMeta.join(', ')}` : 'Every figure in the title, thumbnail text and description traces to verified research', undefined, 12);
   add('Narrative', 'Factual consistency', a?.unsupportedNumbers?.length ? 'fail' : 'pass', a?.unsupportedNumbers?.length ? `Numbers not in verified research: ${a.unsupportedNumbers.join(', ')}` : 'All figures trace to verified claims', undefined, 15);
   add('Narrative', 'Pending research review', (story.research?.claims || []).some((c: any) => c.review === 'pending') ? 'warn' : 'pass', `${(story.research?.claims || []).filter((c: any) => c.review === 'pending').length} claim(s) awaiting review`);
   add('Narrative', 'Repetition', a?.repetitions?.length ? 'warn' : 'pass', a?.repetitions?.length ? a.repetitions.map((x: any) => `"${x.phrase}"×${x.count}`).join(', ') : 'No repeated phrases');
@@ -548,7 +556,10 @@ Script: ${narrationText(sc)}
 Verified facts (use only these, never invent numbers): ${facts.join(' | ')}
 Rules: front-load the subject name; be specific and intriguing, not clickbait; no ALL CAPS; at most ONE emoji per title and only if it genuinely fits (most titles should have none); never claim anything not in the script.
 Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it works"}],"opening":"one engaging first line","learn":"1-2 sentences on what the viewer discovers","cta":"one short relevant call to action","hashtags":["3 to 5 specific hashtags without #"],"tags":["8 to 12 search phrases people would type, lowercase"]}`, { storyId: story.id, temperature: 0.7 });
-  const titles = [{ text: sc.title, rationale: 'Script working title' }, ...(meta.titles || [])].filter(t => t?.text && t.text.length <= 100).map(t => ({ ...t, ...titleScore(t.text, entity) })).sort((a, b) => b.score - a.score);
+  // Every figure shown to viewers (titles, thumbnail text, description) must come from verified research.
+  const verifiedNums = new Set(numbersIn(verifiedClaims(story).join(' ')));
+  const unverified = (t: string) => numbersIn(t).filter(n => !verifiedNums.has(n));
+  const titles = [{ text: sc.title, rationale: 'Script working title' }, ...(meta.titles || [])].filter(t => t?.text && t.text.length <= 100 && !unverified(t.text).length).map(t => ({ ...t, ...titleScore(t.text, entity) })).sort((a, b) => b.score - a.score);
   const corpus = `${narrationText(sc)} ${entity} ${story.category}`;
   const hashtags = (meta.hashtags || []).map(h => cleanTag(h).replace(/\s+/g, '')).filter(Boolean).slice(0, 5).map(tag => {
     const words = tag.replace(/([a-z])([A-Z])/g, '$1 $2');
@@ -564,7 +575,7 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
   const used = (story.footage?.candidates || []).filter((c: any) => Object.values(story.footage.selection).includes(c.id) && c.source !== 'library');
   const credits = [...new Map(used.map((c: any) => [c.pageUrl || c.title, `• “${c.title}” by ${c.author || 'unknown'} — ${c.license || c.source}${c.pageUrl ? ` (${c.pageUrl})` : ''}`])).values()];
   const description = [
-    meta.opening, meta.learn, meta.cta,
+    ...[meta.opening, meta.learn, meta.cta].filter(t => t && !unverified(t).length),
     sources.length ? `Sources:\n${sources.join('\n')}` : '',
     credits.length ? `Visual credits:\n${credits.join('\n')}` : '',
     'Narration: AI voice (Kokoro). Script researched and reviewed before publishing.',
@@ -573,7 +584,9 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
 
   report(45, 'Designing thumbnail concepts');
   const dir = storyDir(story.id);
-  const thumbText = (sc.thumbText || entity).toUpperCase().split(/\s+/).slice(0, 4).join(' ');
+  const rawThumb = sc.thumbText && !unverified(sc.thumbText).length ? sc.thumbText : entity;
+  if (sc.thumbText && rawThumb !== sc.thumbText) events.log('warn', 'package', `Thumbnail text “${sc.thumbText}” contains unverified figures (${unverified(sc.thumbText).join(', ')}) — using the subject name instead`, story.id);
+  const thumbText = rawThumb.toUpperCase().split(/\s+/).slice(0, 4).join(' ');
   // One concept per distinct scene (different footage), each with a different layout.
   let t0 = 0; const mids = r.scenes.map((x: any) => { const m = t0 + x.duration * 0.55; t0 += x.duration; return { at: +m.toFixed(2), visual: x.visual, title: x.title }; });
   const picks = [...new Map(mids.filter((m: any) => m.visual !== 'brand-background').map((m: any) => [m.title, m])).values()].slice(0, 3);
@@ -582,7 +595,11 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
   const thumbs: any[] = [], cards: any[] = [];
   for (const [k, pk] of (picks as any[]).entries()) {
     const frame = path.join(dir, `thumb-frame-${k}.jpg`);
-    await run('ffmpeg', ['-hide_banner', '-y', '-ss', String(pk.at), '-i', abs(r.file), '-frames:v', '1', '-vf', 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,eq=contrast=1.08:saturation=1.1,vignette=PI/5', frame]);
+    // Prefer the scene's original full-resolution source (sharper, landscape-composable) over a frame of the portrait render.
+    const scene = r.scenes.find((x: any) => x.title === pk.title && x.sourceFile);
+    const look = 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,eq=contrast=1.08:saturation=1.1,vignette=PI/5';
+    if (scene?.sourceFile && existsSync(abs(scene.sourceFile))) await run('ffmpeg', ['-hide_banner', '-y', ...(scene.sourceKind === 'video' ? ['-ss', '1'] : []), '-i', abs(scene.sourceFile), '-frames:v', '1', '-vf', look, frame]);
+    else await run('ffmpeg', ['-hide_banner', '-y', '-ss', String(pk.at), '-i', abs(r.file), '-frames:v', '1', '-vf', look, frame]);
     const L = layouts[k];
     cards.push({ text: thumbText, out: path.join(dir, `thumb-text-${k}.png`), w: 1280, h: 720, size: 96, color: L.color, y: L.y, stroke: 4, shade: L.shade, shadeAlpha: 0.5, font: 'Didot Bold', maxWidth: 1100 });
     cards.push({ text: 'LUXURY VAULT', out: path.join(dir, `thumb-brand-${k}.png`), w: 1280, h: 720, size: 22, color: '#E9C46A', y: L.y > 0.5 ? 0.06 : 0.94, stroke: 1, font: 'Avenir Next Demi Bold' });
@@ -628,10 +645,10 @@ async function visionReview(file: string, r: any, entity: string, model: string,
     const img = readFileSync(jpg).toString('base64');
     // Bounded context: the model default (256k) exhausts memory on a 16 GB Mac when an image is attached.
     const res = await fetch(`${s.llm.ollamaUrl}/api/chat`, { method: 'POST', signal: AbortSignal.timeout(300_000), body: JSON.stringify({ model, stream: false, think: false, format: 'json', keep_alive: '10m', options: { temperature: 0, num_ctx: 4096 },
-      messages: [{ role: 'user', images: [img], content: `This is a frame from a short video about "${entity}". Ignore any caption text. Return JSON {"shows_subject": true|false (does the image actually show ${entity} or clearly the same kind of object from that brand), "real_not_replica": true|false (false if it is a scale model, toy, render or replica), "description": "what is visible, max 15 words", "quality_issues": [list visible defects such as blur, black frame, watermark, low resolution; empty if none]}` }] }) });
+      messages: [{ role: 'user', images: [img], content: `Look at this video frame (ignore any caption text overlay). Answer about the main object only. Return JSON {"description":"what is visible, max 15 words","object_type":"e.g. car, watch, building","matches_subject": true|false (is it plausibly ${entity}, or at least the same kind of object from that brand?),"is_toy_or_scale_model": true|false (true ONLY if it is clearly a toy, die-cast, miniature, scale model or counterfeit — a photo of a real full-size object is NOT a model),"quality_issues":[visible defects such as blur, black frame, watermark, low resolution; empty if none]}` }] }) });
     if (!res.ok) throw new Error(`vision request failed (${res.status})`);
     const out = JSON.parse((await res.json()).message?.content || '{}');
-    frames.push({ t: ft, frame: mediaUrl(jpg), shows_subject: !!out.shows_subject && out.real_not_replica !== false, replica: out.real_not_replica === false, description: String(out.description || ''), quality_issues: Array.isArray(out.quality_issues) ? out.quality_issues.slice(0, 4) : [] });
+    frames.push({ t: ft, frame: mediaUrl(jpg), shows_subject: out.matches_subject === true && out.is_toy_or_scale_model !== true, replica: out.is_toy_or_scale_model === true, objectType: String(out.object_type || ''), description: String(out.description || ''), quality_issues: Array.isArray(out.quality_issues) ? out.quality_issues.slice(0, 4) : [] });
   }
   return { model, frames };
 }

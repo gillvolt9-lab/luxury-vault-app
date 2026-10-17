@@ -62,8 +62,16 @@ export function voices(): { name: string; locale: string }[] {
 
 /** Synthesize narration with macOS TTS and normalize loudness. */
 /** Two-pass-free loudness normalization of any narration file to AAC stereo 48 kHz. */
+/** Measured-gain loudness normalization for speech: apply gain, measure the actual stereo output, correct once.
+ *  A limiter (≈ -2 dBFS) holds peaks, so short, peaky TTS can reach the target without clipping. */
 export async function normalizeAudio(input: string, out: string, targetLufs: number) {
-  await run('ffmpeg', ['-hide_banner', '-y', '-i', input, '-af', `loudnorm=I=${targetLufs}:TP=-1.5:LRA=11,aresample=48000`, '-ac', '2', '-c:a', 'aac', '-b:a', '192k', out]);
+  const encode = (gainDb: number) => run('ffmpeg', ['-hide_banner', '-y', '-i', input, '-af', `aresample=48000,pan=stereo|c0=c0|c1=c0,volume=${gainDb.toFixed(2)}dB,alimiter=limit=0.79:attack=5:release=50:level=false`, '-c:a', 'aac', '-b:a', '192k', out]);
+  const first = await loudness(input);
+  if (!Number.isFinite(first.integratedLufs)) throw new Error('Could not measure narration loudness');
+  let gain = targetLufs - first.integratedLufs;
+  await encode(gain);
+  const got = await loudness(out);
+  if (Number.isFinite(got.integratedLufs) && Math.abs(got.integratedLufs - targetLufs) > 0.5) { gain += targetLufs - got.integratedLufs; await encode(gain); }
   return out;
 }
 
