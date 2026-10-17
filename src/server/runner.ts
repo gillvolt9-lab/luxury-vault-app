@@ -87,10 +87,8 @@ export function afterStage(storyId: string, stage: Stage) {
   const story = docs.get('story', storyId)!;
   if (stage === 'qc') {
     const rep = story.qc?.[0];
-    if (rep && !rep.verdict.startsWith('PASS')) blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`);
-  }
-  if (stage === 'package') {
-    const rep = story.qc?.[0];
+    if (rep && !rep.verdict.startsWith('PASS')) { blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`); return; }
+    // QC is the final production gate: only now can a story become reviewable or auto-approved.
     const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore;
     docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString() } } : {}) });
     events.log('info', 'runner', auto ? 'Auto-approved after QC PASS' : 'Awaiting human approval', storyId);
@@ -142,7 +140,7 @@ export async function tick() {
     const failed = latest?.status === 'failed' ? latest : null;
     if (failed) { blockStory(st, `${stage} failed (${failed.error_class || 'error'}) after ${failed.attempts} attempt(s): ${failed.error}`, stage); continue; }
     if (stage === 'script' && st.research?.claims?.every((c: any) => c.review === 'pending' || c.review === 'rejected')) { blockStory(st, 'No research claims passed review'); continue; }
-    if (jobs.enqueue(st.id, stage, { maxAttempts: s.maxAttempts, target: stage === 'research' || stage === 'script' || stage === 'package' ? 'any' : 'local' })) {
+    if (jobs.enqueue(st.id, stage, { maxAttempts: s.maxAttempts, target: stage === 'research' || stage === 'script' ? 'any' : 'local' })) {
       events.log('info', 'runner', `Queued ${stage}`, st.id);
     }
   }
@@ -183,7 +181,7 @@ async function publish(story: Doc, report: (p: number, d?: string) => void) {
   report(5, 'Starting upload session');
   let session = story.publication?.uploadSession;
   if (!session) {
-    session = await startUpload(statSync(file).size, { title: pk.title, description: pk.description, tags, publishAt: story.slot, privacy: pubSettings.privacy });
+    session = await startUpload(statSync(file).size, { title: pk.title, description: pk.description, tags: pk.tags?.length ? pk.tags : tags, publishAt: story.slot, privacy: pubSettings.privacy, categoryId: pk.categoryId, madeForKids: !!pk.madeForKids, containsSyntheticMedia: !!pk.containsSyntheticMedia, defaultLanguage: pk.defaultLanguage });
     docs.put('story', { id: story.id, publication: { status: 'uploading', uploadSession: session, startedAt: new Date().toISOString() } });
   }
   report(15, 'Uploading video');
@@ -199,7 +197,7 @@ async function publish(story: Doc, report: (p: number, d?: string) => void) {
   const thumbErr = pk.thumbnail ? await setThumbnail(res.videoId, mediaPath(pk.thumbnail)).catch(e => e.message) : null;
   report(90, 'Reconciling with YouTube');
   const [v] = await videos([res.videoId]).catch(() => [null]);
-  docs.put('story', { id: story.id, publication: { ...docs.get('story', story.id)!.publication, reconciled: !!v, uploadStatus: v?.uploadStatus, thumbnailError: thumbErr } });
+  docs.put('story', { id: story.id, publication: { ...docs.get('story', story.id)!.publication, reconciled: !!v, uploadStatus: v?.uploadStatus, thumbnailApplied: !!pk.thumbnail && !thumbErr, thumbnailError: thumbErr } }); // applied only when YouTube accepted thumbnails.set
   events.log('success', 'publish', `Uploaded to YouTube as ${res.videoId} — ${status.replace(/_/g, ' ')}${res.publishAt ? ` for ${res.publishAt}` : ''}`, story.id);
   notify(story.title, status === 'scheduled_youtube' ? 'Uploaded and scheduled on YouTube' : status === 'published_public' ? 'Published to YouTube' : 'Uploaded to YouTube (not public)', 'onPublish');
 }

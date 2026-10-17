@@ -7,10 +7,11 @@ import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError } from './db';
 import { getSettings } from './settings';
 import { llmJson } from './llm';
 import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, pexelsVideos, youtubeSearch, download } from './sources';
-import { tokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, applyPronunciations, titleScore } from './text';
-import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run } from './media';
+import { tokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore } from './text';
+import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio } from './media';
 
-export const STAGES = ['research', 'script', 'voice', 'footage', 'render', 'qc', 'package', 'publish'] as const;
+// Package (thumbnail + metadata) runs before QC so the final gate can verify every deliverable.
+export const STAGES = ['research', 'script', 'voice', 'footage', 'render', 'package', 'qc', 'publish'] as const;
 export type Stage = typeof STAGES[number];
 type Report = (pct: number, detail?: string) => void;
 
@@ -146,35 +147,64 @@ export function saveScriptEdit(story: Doc, edit: any) {
 export const narrationText = (sc: any) => [sc.hook, ...sc.sections.map((x: any) => x.narration), sc.ending].join(' ').replace(/\s+/g, ' ').trim();
 
 // ---------------------------------------------------------------- voice + captions
+/** Kokoro am_adam narration (default) with word timestamps → loudness-normalized AAC, aligned caption cues, SRT and WebVTT. */
 export async function voice(story: Doc, report: Report) {
   const s = getSettings();
   const sc = currentScript(story);
   if (!sc) throw new Error('No script');
+  const segments = [sc.hook, ...sc.sections.map((x: any) => x.narration), sc.ending].map((t: string) => t.trim()).filter(Boolean);
   const text = narrationText(sc);
   const version = (story.narrationsHistory?.length || 0) + (story.narrations?.length || 0) + 1;
-  const file = path.join(storyDir(story.id), `narration-v${version}.m4a`);
-  report(20, `Synthesizing with ${s.voice.voice}`);
-  let rate = s.voice.rate;
-  await narrate(applyPronunciations(text, s.pronunciations), file, s.voice.voice, rate, s.voice.targetLufs);
-  let p = await probe(file);
-  // Shorts must stay under 60s: re-voice faster (capped at 215 wpm) instead of silently overrunning.
-  if (s.runner.format === 'shorts' && p.duration > 57.5) {
-    const faster = Math.min(215, Math.ceil(rate * p.duration / 56));
-    report(50, `Narration ${p.duration.toFixed(1)}s — re-voicing at ${faster} wpm to fit 60s`);
-    events.log('warn', 'voice', `Narration ran ${p.duration.toFixed(1)}s; re-voiced at ${faster} wpm (from ${rate}) to fit the Shorts limit`, story.id);
-    rate = faster;
-    await narrate(applyPronunciations(text, s.pronunciations), file, s.voice.voice, rate, s.voice.targetLufs);
-    p = await probe(file);
-    if (p.duration > 59.5) throw new JobError(`Script too long for a Short even at ${rate} wpm (${p.duration.toFixed(1)}s) — shorten the script`, 'quality');
+  const dir = storyDir(story.id);
+  const file = path.join(dir, `narration-v${version}.m4a`);
+  const wav = path.join(dir, `narration-v${version}.wav`);
+  let provider: 'kokoro' | 'macos_say' = s.voice.provider;
+  let kk: Awaited<ReturnType<typeof kokoroSynthesize>> | null = null;
+  let speed = s.voice.kokoroSpeed;
+  if (provider === 'kokoro') {
+    try {
+      report(15, `Kokoro ${s.voice.kokoroVoice} — synthesizing ${segments.length} segments`);
+      kk = await kokoroSynthesize(segments.map(t => applyPronunciations(t, s.pronunciations)), wav, s.voice.kokoroVoice, speed);
+      // Shorts must stay under 60 s: speed the voice up slightly (max 1.2×) instead of overrunning.
+      if (s.runner.format === 'shorts' && kk.duration > 57.5) {
+        speed = Math.min(1.2, +(speed * kk.duration / 56).toFixed(2));
+        report(45, `Narration ${kk.duration.toFixed(1)}s — re-voicing at ${speed}× to fit 60 s`);
+        events.log('warn', 'voice', `Kokoro narration ran ${kk.duration.toFixed(1)}s; re-voiced at ${speed}× speed to fit the Shorts limit`, story.id);
+        kk = await kokoroSynthesize(segments.map(t => applyPronunciations(t, s.pronunciations)), wav, s.voice.kokoroVoice, speed);
+        if (kk.duration > 59.5) throw new JobError(`Script too long for a Short even at ${speed}× (${kk.duration.toFixed(1)}s) — shorten the script`, 'quality');
+      }
+      await normalizeAudio(wav, file, s.voice.targetLufs);
+    } catch (e: any) {
+      if (e instanceof JobError) throw e;
+      if (s.voice.fallback !== 'macos_say') throw new JobError(`Kokoro unavailable: ${e.message}. Fallback is set to "block" — fix Kokoro or choose the labelled macOS fallback in Voice settings.`, 'transient');
+      events.log('warn', 'voice', `Kokoro failed (${e.message}); using the labelled macOS say fallback — QC will flag this`, story.id);
+      provider = 'macos_say'; kk = null;
+    }
+  }
+  if (provider === 'macos_say') {
+    report(20, `macOS say (${s.voice.voice}) — fallback voice`);
+    await narrate(applyPronunciations(text, s.pronunciations), file, s.voice.voice, s.voice.rate, s.voice.targetLufs);
   }
   report(70, 'Measuring loudness & aligning captions');
+  const p = await probe(file);
   const lufs = await loudness(file);
-  const cues = buildCaptions(text, p.duration, s.captions.wordsPerCaption);
-  const srt = path.join(storyDir(story.id), `captions-v${version}.srt`);
-  writeFileSync(srt, toSrt(cues));
+  let cues: Cue[], alignment: any;
+  if (kk && kk.words.length) {
+    const al = alignWords(text, kk.words, p.duration);
+    const entity = (story.research?.entity || '').split(/\s+/).filter((w: string) => w.length > 2);
+    cues = cuesFromWords(al.words, { maxWords: s.captions.wordsPerCaption, maxChars: s.captions.maxChars, emphasis: s.captions.highlight ? entity : [] });
+    alignment = { method: 'kokoro word timestamps', matchedPct: +al.matchedPct.toFixed(3), timedWords: kk.timed_words };
+    writeFileSync(path.join(dir, `narration-v${version}.words.json`), JSON.stringify(al.words));
+  } else {
+    cues = buildCaptions(text, p.duration, s.captions.wordsPerCaption).map(c => ({ ...c, words: c.text.split(' ').length, highlight: null }));
+    alignment = { method: 'proportional estimate (no word timestamps — fallback voice)', matchedPct: 0, uncertain: true };
+  }
+  const srt = path.join(dir, `captions-v${version}.srt`), vtt = path.join(dir, `captions-v${version}.vtt`);
+  writeFileSync(srt, toSrt(cues)); writeFileSync(vtt, toVtt(cues));
   const wpm = Math.round(text.split(/\s+/).length / (p.duration / 60));
-  docs.put('story', { id: story.id, narrations: [{ version, scriptVersion: sc.version, at: new Date().toISOString(), voice: s.voice.voice, rate, file: mediaUrl(file), srt: mediaUrl(srt), duration: +p.duration.toFixed(2), loudness: lufs, wpm, cues, alignment: 'proportional (character-weighted)' }] });
-  events.log('success', 'voice', `Narration v${version}: ${p.duration.toFixed(1)}s at ${lufs.integratedLufs} LUFS, ${wpm} wpm`, story.id);
+  const tts = kk ? { provider: 'kokoro', voice: kk.voice, model: kk.model, engineVersion: kk.kokoro_version, speed, sampleRate: kk.sample_rate, rawFile: mediaUrl(wav), synthSeconds: kk.elapsed_s } : { provider: 'macos_say', voice: s.voice.voice, rate: s.voice.rate };
+  docs.put('story', { id: story.id, narrations: [{ version, scriptVersion: sc.version, at: new Date().toISOString(), tts, voice: tts.voice, provider: tts.provider, file: mediaUrl(file), srt: mediaUrl(srt), vtt: mediaUrl(vtt), duration: +p.duration.toFixed(2), loudness: lufs, wpm, cues, alignment, segments: kk?.segments || null }] });
+  events.log(kk ? 'success' : 'warn', 'voice', `Narration v${version} (${tts.provider} ${tts.voice}): ${p.duration.toFixed(1)}s at ${lufs.integratedLufs} LUFS, ${wpm} wpm, captions ${alignment.method}${kk ? ` ${Math.round(alignment.matchedPct * 100)}% matched` : ''}`, story.id);
 }
 
 // ---------------------------------------------------------------- footage
@@ -299,7 +329,14 @@ export async function render(story: Doc, report: Report) {
   const weights = sc.sections.map((x: any) => words(x.narration));
   weights[0] += words(sc.hook); weights[weights.length - 1] += words(sc.ending);
   const total = weights.reduce((a: number, b: number) => a + b, 0);
-  const durs = weights.map((wt: number) => (wt / total) * nar.duration);
+  let durs = weights.map((wt: number) => (wt / total) * nar.duration);
+  // With Kokoro segment timings, cut exactly where each section's narration ends (hook rides on scene 1, ending on the last).
+  const segs = nar.segments as { start: number; end: number }[] | null;
+  if (segs && segs.length === sc.sections.length + 2) {
+    let prev = 0;
+    durs = sc.sections.map((_: any, i: number) => { const end = i === sc.sections.length - 1 ? nar.duration : segs[i + 1].end + 0.09; const d = end - prev; prev = end; return d; });
+  }
+  const syncMethod = segs && segs.length === sc.sections.length + 2 ? 'narration segment timestamps' : 'word-count estimate';
   const trims: Record<number, number> = story.trims || {};
 
   report(3, 'Fetching selected footage');
@@ -327,6 +364,9 @@ export async function render(story: Doc, report: Report) {
     scenes.push({ section: i, duration: +base.toFixed(2), visual: mat ? cand.source : 'brand-background', subject: mat ? cand.subject : null, title: mat ? cand.title : null, license: mat ? cand.license : null, clipStart: mat?.kind === 'video' ? cand.clipStart || 0 : null });
   }
   const N = order.length;
+  // Scenes without cleared footage get an original text graphic (the section heading) instead of a bare background.
+  const sceneOverlays: any[] = [];
+  { let t = 0; for (const sc_ of scenes) { if (sc_.visual === 'brand-background') sceneOverlays.push({ text: sc.sections[sc_.section].heading, start: +(t + 0.3).toFixed(2), end: +(t + sc_.duration - 0.2).toFixed(2), y: 0.32, kind: 'fact-card' }); t += sc_.duration; } }
   // Crossfade chain: offset_k = sum of the base durations of the scenes before k.
   if (N === 1) filters.push(`[v0]null[base]`);
   else {
@@ -342,14 +382,18 @@ export async function render(story: Doc, report: Report) {
   let inputIdx = N;
   // Captions: burned-in PNG overlays when the text renderer is available, else soft subtitle track.
   let captionMode = 'soft';
-  const overlays = story.overlays || [];
+  const overlays = [...(story.overlays || []), ...sceneOverlays];
+  let captionBoxes: any[] = [];
   if (s.captions.burnIn && await textcards()) {
     report(8, 'Rendering caption cards');
     const cdir = path.join(dir, `captions-v${version}`); mkdirSync(cdir, { recursive: true });
-    const y = 1 - s.captions.safeBottomPct / 100 - 0.06;
-    const cards = nar.cues.map((c: any, k: number) => ({ text: c.text, out: path.join(cdir, `c${k}.png`), w: W, h: H, size: prof.name === 'shorts' ? 68 : 54, color: CAPTION_COLORS[s.captions.theme] || '#F5F5F5', y, stroke: 3.5, shade: true }));
+    const cs = s.captions;
+    const y = 1 - cs.safeBottomPct / 100 - 0.07;
+    const size = prof.name === 'shorts' ? cs.fontSize : Math.round(cs.fontSize * 0.8);
+    const maxWidth = W * (1 - 2 * cs.safeRightPct / 100); // symmetric margins keep text clear of the Shorts action buttons
+    const cards = nar.cues.map((c: any, k: number) => ({ text: c.text, out: path.join(cdir, `c${k}.png`), w: W, h: H, size, color: cs.textColor || CAPTION_COLORS[cs.theme] || '#F5F5F5', y, stroke: 2.5, shade: true, shadeAlpha: cs.panelOpacity, maxWidth, font: cs.font, highlight: cs.highlight ? c.highlight || undefined : undefined, highlightColor: cs.highlightColor }));
     const ovs = overlays.map((o: any, k: number) => ({ text: o.text, out: path.join(cdir, `o${k}.png`), w: W, h: H, size: prof.name === 'shorts' ? 84 : 64, color: '#F5F5F5', y: o.y ?? 0.2, shade: true, font: 'Didot Bold' }));
-    await renderTextCards([...cards, ...ovs], path.join(cdir, 'spec.json'));
+    captionBoxes = (await renderTextCards([...cards, ...ovs], path.join(cdir, 'spec.json'))).slice(0, cards.length);
     [...cards.map((c: any, k: number) => ({ file: c.out, start: nar.cues[k].start, end: nar.cues[k].end })), ...ovs.map((c: any, k: number) => ({ file: c.out, start: overlays[k].start, end: overlays[k].end }))].forEach(c => {
       inputs.push('-i', c.file);
       filters.push(`[${last}][${inputIdx}:v]overlay=0:0:enable='between(t,${c.start},${c.end})'[o${inputIdx}]`);
@@ -380,7 +424,7 @@ export async function render(story: Doc, report: Report) {
   const p = await probe(out);
   const integrity = { durationOk: Math.abs(p.duration - nar.duration) < 1, hasVideo: !!p.video, hasAudio: !!p.audio, resolutionOk: p.video?.width === W && p.video?.height === H };
   if (!integrity.hasVideo || !integrity.hasAudio) throw new Error('Output integrity check failed: missing stream');
-  docs.put('story', { id: story.id, renders: [{ version, at: new Date().toISOString(), file: mediaUrl(out), profile: prof.name, width: W, height: H, duration: +p.duration.toFixed(2), size: p.size, encodeSec: Math.round((Date.now() - t0) / 1000), captionMode, transitions: N > 1 ? `crossfade ${XF}s` : 'none', scenes, integrity, scriptVersion: sc.version, narrationVersion: nar.version }] });
+  docs.put('story', { id: story.id, renders: [{ version, at: new Date().toISOString(), file: mediaUrl(out), profile: prof.name, width: W, height: H, duration: +p.duration.toFixed(2), size: p.size, encodeSec: Math.round((Date.now() - t0) / 1000), captionMode, captionBoxes: captionBoxes.map((b, k) => ({ cue: k, x: b.x, y: b.y, w: b.w, h: b.h, fontSize: b.fontSize })), syncMethod, transitions: N > 1 ? `crossfade ${XF}s` : 'none', scenes, integrity, scriptVersion: sc.version, narrationVersion: nar.version }] });
   events.log('success', 'render', `Rendered v${version} (${(p.size / 1e6).toFixed(1)} MB, ${p.duration.toFixed(1)}s, captions ${captionMode})`, story.id);
 }
 
@@ -451,6 +495,33 @@ export async function qc(story: Doc, report: Report) {
   add('Brand', 'Brand voice', a?.banned?.length ? 'fail' : a?.fillers?.length > 2 ? 'warn' : 'pass', a?.banned?.length ? `Banned: ${a.banned.join(', ')}` : `${a?.fillers?.length || 0} filler word type(s)`);
   const rights = (story.footage?.candidates || []).filter((c: any) => Object.values(story.footage.selection).includes(c.id));
   add('Rights', 'Footage rights', rights.every((c: any) => c.rights === 'cleared') ? 'pass' : 'fail', rights.map((c: any) => `${c.source}: ${c.license || c.rights}`).join('; ') || 'Brand background only', undefined, 12);
+  // ---- Mandatory production deliverables (each failure blocks publication) ----
+  const tts = nar?.tts || { provider: nar?.provider || 'unknown', voice: nar?.voice };
+  const wantVoice = s.voice.kokoroVoice;
+  add('Voice', 'Kokoro voice used', tts.provider === 'kokoro' && tts.voice === wantVoice ? 'pass' : s.voice.requireKokoro ? 'fail' : 'warn', tts.provider === 'kokoro' ? `Kokoro ${tts.voice} (${tts.model}, v${tts.engineVersion}, ${tts.speed}×)` : `Narration came from ${tts.provider} (${tts.voice}), not Kokoro ${wantVoice}`, tts, 15);
+  const al = nar?.alignment || {};
+  add('Captions', 'Caption sync method', al.method?.startsWith('kokoro') && al.matchedPct >= s.captions.minSyncPct ? 'pass' : al.uncertain ? 'warn' : 'fail', `${al.method || 'unknown'}${al.matchedPct != null ? ` — ${Math.round(al.matchedPct * 100)}% of script words matched to spoken word timestamps` : ''}`, al, 12);
+  const silences = d.silence.filter(x => (x.end ?? p.duration) - x.start >= 1.2);
+  const cuesInSilence = cues.filter((c: any) => silences.some(z => c.start >= z.start && c.end <= (z.end ?? p.duration)));
+  add('Captions', 'Captions vs audio', cuesInSilence.length ? 'fail' : 'pass', cuesInSilence.length ? `${cuesInSilence.length} caption(s) shown during silence (audio/caption mismatch)` : 'Every caption overlaps speech', cuesInSilence.slice(0, 5));
+  const cs = s.captions, Hh = r.height, Ww = r.width;
+  const boxes: any[] = r.captionBoxes || [];
+  const outside = boxes.filter(b => b.y < Hh * cs.safeTopPct / 100 || b.y + b.h > Hh * (1 - cs.safeBottomPct / 100) || b.x < Ww * cs.safeRightPct / 100 - 30 || b.x + b.w > Ww * (1 - cs.safeRightPct / 100) + 30);
+  add('Captions', 'Caption safe area', r.captionMode !== 'burned-in' ? 'warn' : !boxes.length ? 'warn' : outside.length ? 'fail' : 'pass', r.captionMode !== 'burned-in' ? 'Captions are a soft track only (not burned in)' : !boxes.length ? 'No caption geometry recorded' : outside.length ? `${outside.length} caption(s) extend into the Shorts UI zones` : `All ${boxes.length} captions inside the safe area (top ${cs.safeTopPct}%, bottom ${cs.safeBottomPct}%, sides ${cs.safeRightPct}%)`, outside.slice(0, 5));
+  const tooLong = cues.filter((c: any) => c.text.length > cs.maxChars + 8 || (c.words || c.text.split(' ').length) > cs.wordsPerCaption + 1);
+  const minFont = Math.min(...boxes.map(b => b.fontSize), Infinity);
+  add('Captions', 'Caption readability', tooLong.length || (boxes.length && minFont < 48) ? 'warn' : 'pass', `${cues.length} cues; ${tooLong.length} over ${cs.wordsPerCaption} words/${cs.maxChars} chars; font ${boxes.length ? minFont : '?'} px`, tooLong.slice(0, 5));
+  const subFiles = [nar?.srt, nar?.vtt].filter(Boolean).map((f: string) => existsSync(abs(f)));
+  add('Captions', 'Subtitle files', subFiles.length === 2 && subFiles.every(Boolean) ? 'pass' : 'fail', subFiles.length === 2 ? 'SRT and WebVTT saved alongside the video' : 'Missing SRT or WebVTT file', { srt: nar?.srt, vtt: nar?.vtt }, 8);
+  const pk = story.package;
+  const th = pk?.thumbnails?.find((t: any) => t.file === pk.thumbnail);
+  add('Package', 'Thumbnail', th && existsSync(abs(th.file)) && th.spec?.ok ? (th.legibility?.ok ? 'pass' : 'warn') : 'fail', th ? `${th.spec?.width}×${th.spec?.height} ${th.spec?.format}, ${Math.round((th.spec?.bytes || 0) / 1024)} KB; ${th.legibility?.ok ? 'legible' : th.legibility?.notes?.join(', ')}` : 'No thumbnail selected', th, 10);
+  const tagLen = (pk?.tags || []).join(',').length;
+  const metaOk = pk && pk.title && pk.title.length <= 100 && pk.description && pk.description.length <= 5000 && tagLen <= 500;
+  add('Package', 'Metadata', !metaOk ? 'fail' : pk.consistency?.some((c: any) => !c.ok) ? 'warn' : 'pass', pk ? `Title ${pk.title?.length}/100, description ${pk.description?.length}/5000, ${pk.tags?.length || 0} tags (${tagLen}/500 chars), ${pk.hashtags?.filter((h: any) => h.relevant).length || 0} hashtags${pk.consistency?.some((c: any) => !c.ok) ? `; failed: ${pk.consistency.filter((c: any) => !c.ok).map((c: any) => c.check).join(', ')}` : ''}` : 'No publishing package', pk?.consistency, 10);
+  const files = { render: r.file, narration: nar?.file, narrationRaw: nar?.tts?.rawFile, srt: nar?.srt, vtt: nar?.vtt, thumbnail: pk?.thumbnail };
+  const missingFiles = Object.entries(files).filter(([k, f]) => (k !== 'narrationRaw' || tts.provider === 'kokoro') && (!f || !existsSync(abs(f as string)))).map(([k]) => k);
+  add('Assets', 'Production files persisted', missingFiles.length ? 'fail' : 'pass', missingFiles.length ? `Missing on disk: ${missingFiles.join(', ')}` : 'Video, narration (raw + mastered), SRT, VTT and thumbnail are on disk', files, 8);
   const maxScore = checks.reduce((acc, c) => acc + c.weight, 0) || 1;
   const score = Math.round(100 * checks.reduce((acc, c) => acc + (c.status === 'pass' ? c.weight : c.status === 'warn' ? c.weight * 0.5 : 0), 0) / maxScore);
   const critical = checks.filter(c => c.status === 'fail');
@@ -461,42 +532,72 @@ export async function qc(story: Doc, report: Report) {
 }
 
 // ---------------------------------------------------------------- package (titles, description, thumbnails)
+const YT_CATEGORY: Record<string, string> = { Automotive: '2', Travel: '19', Yachts: '19' }; // others → 22 People & Blogs
+const cleanTag = (t: string) => t.replace(/^#/, '').replace(/[<>"]/g, '').replace(/\s+/g, ' ').trim();
+
 export async function pkg(story: Doc, report: Report) {
   const s = getSettings();
   const sc = currentScript(story), r = story.renders?.[0];
   if (!sc || !r) throw new Error('Package needs script and render');
   report(10, 'Writing title variants & description');
   const entity = story.research?.entity || story.title;
-  const meta = await llmJson<{ titles: { text: string; rationale: string }[]; description: string; hashtags: string[] }>(
-    `Create YouTube metadata for a luxury ${r.profile === 'shorts' ? 'Short' : 'video'} about ${entity}.\nScript: ${narrationText(sc)}\nReturn JSON {"titles":[5 objects {"text":"<=60 chars","rationale":"why it works"}],"description":"2-3 sentences, no hashtags, no links","hashtags":["6 hashtags without #"]}`, { storyId: story.id, temperature: 0.7 });
-  const titles = [{ text: sc.title, rationale: 'Script working title' }, ...(meta.titles || [])].filter(t => t.text).map(t => ({ ...t, ...titleScore(t.text, entity) })).sort((a, b) => b.score - a.score);
+  const facts = verifiedClaims(story).slice(0, 8);
+  const meta = await llmJson<{ titles: { text: string; rationale: string }[]; opening: string; learn: string; cta: string; hashtags: string[]; tags: string[] }>(
+    `You write YouTube metadata for the luxury channel "${s.brand.channelName}". Video: a ${r.profile === 'shorts' ? 'YouTube Short' : 'video'} about ${entity}.
+Script: ${narrationText(sc)}
+Verified facts (use only these, never invent numbers): ${facts.join(' | ')}
+Rules: front-load the subject name; be specific and intriguing, not clickbait; no ALL CAPS; at most ONE emoji per title and only if it genuinely fits (most titles should have none); never claim anything not in the script.
+Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it works"}],"opening":"one engaging first line","learn":"1-2 sentences on what the viewer discovers","cta":"one short relevant call to action","hashtags":["3 to 5 specific hashtags without #"],"tags":["8 to 12 search phrases people would type, lowercase"]}`, { storyId: story.id, temperature: 0.7 });
+  const titles = [{ text: sc.title, rationale: 'Script working title' }, ...(meta.titles || [])].filter(t => t?.text && t.text.length <= 100).map(t => ({ ...t, ...titleScore(t.text, entity) })).sort((a, b) => b.score - a.score);
   const corpus = `${narrationText(sc)} ${entity} ${story.category}`;
-  const hashtags = (meta.hashtags || []).map(h => h.replace(/^#/, '').replace(/\s+/g, '')).filter(Boolean).map(tag => {
+  const hashtags = (meta.hashtags || []).map(h => cleanTag(h).replace(/\s+/g, '')).filter(Boolean).slice(0, 5).map(tag => {
     const words = tag.replace(/([a-z])([A-Z])/g, '$1 $2');
     return { tag, relevant: coverage(words, corpus) >= 0.5 || ['luxury', 'shorts'].includes(tag.toLowerCase()) };
   });
-  const sources = (story.research?.sources || []).filter((x: any) => x.type !== 'headline').map((x: any) => `• ${x.publisher}: ${x.url}`);
-  const credits = (story.footage?.candidates || []).filter((c: any) => Object.values(story.footage.selection).includes(c.id) && c.source !== 'library').map((c: any) => `• ${c.title} — ${c.author || 'unknown'} (${c.license || c.source})`);
-  const description = [meta.description, sources.length ? `\nSources:\n${sources.join('\n')}` : '', credits.length ? `\nFootage credits:\n${credits.join('\n')}` : '', `\n${hashtags.filter(h => h.relevant).map(h => '#' + h.tag).join(' ')}`].join('\n').trim();
-  report(45, 'Generating thumbnail variants');
+  // YouTube tags: separate from hashtags, total length must stay under 500 characters.
+  const tags: string[] = [];
+  for (const t of [entity.toLowerCase(), ...(meta.tags || [])].map(cleanTag).filter(Boolean)) {
+    if (tags.includes(t) || tags.join(',').length + t.length + 1 > 480) continue;
+    tags.push(t);
+  }
+  const sources = (story.research?.sources || []).filter((x: any) => x.type !== 'headline' && x.url).map((x: any) => `• ${x.publisher}: ${x.url}`);
+  const used = (story.footage?.candidates || []).filter((c: any) => Object.values(story.footage.selection).includes(c.id) && c.source !== 'library');
+  const credits = [...new Map(used.map((c: any) => [c.pageUrl || c.title, `• “${c.title}” by ${c.author || 'unknown'} — ${c.license || c.source}${c.pageUrl ? ` (${c.pageUrl})` : ''}`])).values()];
+  const description = [
+    meta.opening, meta.learn, meta.cta,
+    sources.length ? `Sources:\n${sources.join('\n')}` : '',
+    credits.length ? `Visual credits:\n${credits.join('\n')}` : '',
+    'Narration: AI voice (Kokoro). Script researched and reviewed before publishing.',
+    hashtags.filter(h => h.relevant).slice(0, 3).map(h => '#' + h.tag).join(' '),
+  ].filter(Boolean).join('\n\n').slice(0, 4900);
+
+  report(45, 'Designing thumbnail concepts');
   const dir = storyDir(story.id);
-  const thumbText = (sc.thumbText || entity).toUpperCase();
-  const thumbs: any[] = [];
-  const cards: any[] = [];
-  for (const [k, frac] of [0.2, 0.5, 0.8].entries()) {
+  const thumbText = (sc.thumbText || entity).toUpperCase().split(/\s+/).slice(0, 4).join(' ');
+  // One concept per distinct scene (different footage), each with a different layout.
+  let t0 = 0; const mids = r.scenes.map((x: any) => { const m = t0 + x.duration * 0.55; t0 += x.duration; return { at: +m.toFixed(2), visual: x.visual, title: x.title }; });
+  const picks = [...new Map(mids.filter((m: any) => m.visual !== 'brand-background').map((m: any) => [m.title, m])).values()].slice(0, 3);
+  while (picks.length < 3) picks.push(mids[picks.length % mids.length]);
+  const layouts = [{ y: 0.80, color: '#E9C46A', shade: false, name: 'Gold headline, low' }, { y: 0.20, color: '#F5F5F5', shade: false, name: 'White headline, high' }, { y: 0.50, color: '#F5F5F5', shade: true, name: 'Centered panel' }];
+  const thumbs: any[] = [], cards: any[] = [];
+  for (const [k, pk] of (picks as any[]).entries()) {
     const frame = path.join(dir, `thumb-frame-${k}.jpg`);
-    await run('ffmpeg', ['-hide_banner', '-y', '-ss', (r.duration * frac).toFixed(2), '-i', abs(r.file), '-frames:v', '1', '-vf', 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,eq=contrast=1.08:saturation=1.1', frame]);
-    cards.push({ text: thumbText, out: path.join(dir, `thumb-text-${k}.png`), w: 1280, h: 720, size: 92, color: ['#E9C46A', '#F5F5F5', '#EBB4A6'][k], y: [0.78, 0.22, 0.5][k], stroke: 4, shade: k === 2, font: 'Didot Bold' });
-    thumbs.push({ frame, frameAt: +(r.duration * frac).toFixed(2) });
+    await run('ffmpeg', ['-hide_banner', '-y', '-ss', String(pk.at), '-i', abs(r.file), '-frames:v', '1', '-vf', 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,eq=contrast=1.08:saturation=1.1,vignette=PI/5', frame]);
+    const L = layouts[k];
+    cards.push({ text: thumbText, out: path.join(dir, `thumb-text-${k}.png`), w: 1280, h: 720, size: 96, color: L.color, y: L.y, stroke: 4, shade: L.shade, shadeAlpha: 0.5, font: 'Didot Bold', maxWidth: 1100 });
+    cards.push({ text: 'LUXURY VAULT', out: path.join(dir, `thumb-brand-${k}.png`), w: 1280, h: 720, size: 22, color: '#E9C46A', y: L.y > 0.5 ? 0.06 : 0.94, stroke: 1, font: 'Avenir Next Demi Bold' });
+    thumbs.push({ frame, frameAt: pk.at, concept: `${L.name} · ${pk.title || 'brand background'}` });
   }
   const canText = !!(await textcards());
   if (canText) await renderTextCards(cards, path.join(dir, 'thumb-spec.json'));
   for (const [k, t] of thumbs.entries()) {
     const out = path.join(dir, `thumbnail-${k + 1}.jpg`);
-    if (canText) await run('ffmpeg', ['-hide_banner', '-y', '-i', t.frame, '-i', cards[k].out, '-filter_complex', 'overlay=0:0', '-q:v', '2', out]);
-    else await run('ffmpeg', ['-hide_banner', '-y', '-i', t.frame, '-q:v', '2', out]);
-    const wordsN = thumbText.split(/\s+/).length;
+    if (canText) await run('ffmpeg', ['-hide_banner', '-y', '-i', t.frame, '-i', cards[k * 2].out, '-i', cards[k * 2 + 1].out, '-filter_complex', '[0][1]overlay=0:0[a];[a][2]overlay=0:0', '-q:v', '3', out]);
+    else await run('ffmpeg', ['-hide_banner', '-y', '-i', t.frame, '-q:v', '3', out]);
+    const info = await probe(out);
+    const bytes = statSync(out).size, wordsN = thumbText.split(/\s+/).length;
     t.file = mediaUrl(out);
+    t.spec = { width: info.video?.width, height: info.video?.height, bytes, format: 'jpeg', ok: info.video?.width === 1280 && info.video?.height === 720 && bytes <= 2_000_000 };
     t.legibility = { words: wordsN, chars: thumbText.length, ok: wordsN <= 4 && thumbText.length <= 28 && canText, notes: [wordsN > 4 ? 'More than 4 words' : '', thumbText.length > 28 ? 'Text too long for mobile' : '', canText ? '' : 'Text overlay unavailable'].filter(Boolean) };
     delete t.frame;
   }
@@ -505,10 +606,11 @@ export async function pkg(story: Doc, report: Report) {
     { check: 'Description names the subject', ok: coverage(entity, description) >= 0.5 },
     { check: 'Hashtags relevant to script', ok: hashtags.filter(h => h.relevant).length >= Math.ceil(hashtags.length * 0.6) },
     { check: 'Sources cited', ok: sources.length > 0 },
-    { check: 'Footage credited', ok: credits.length > 0 || !Object.values(story.footage?.selection || {}).some(Boolean) },
+    { check: 'Footage credited', ok: credits.length > 0 || !used.length },
+    { check: 'Thumbnail text differs from the title', ok: thumbText.toLowerCase() !== titles[0].text.toLowerCase() },
   ];
-  docs.put('story', { id: story.id, package: { at: new Date().toISOString(), titles, title: titles[0].text, description, hashtags, thumbnails: thumbs, thumbnail: thumbs[0]?.file, thumbText, consistency, renderVersion: r.version } });
-  events.log('success', 'package', `Publishing package ready: ${titles.length} titles, ${thumbs.length} thumbnails`, story.id);
+  docs.put('story', { id: story.id, package: { at: new Date().toISOString(), titles, title: titles[0].text, description, hashtags, tags, categoryId: YT_CATEGORY[story.category] || '22', madeForKids: false, containsSyntheticMedia: false, defaultLanguage: 'en', thumbnails: thumbs, thumbnail: thumbs[0]?.file, thumbText, consistency, renderVersion: r.version } });
+  events.log('success', 'package', `Publishing package ready: ${titles.length} titles, ${tags.length} tags, ${thumbs.length} thumbnail concepts`, story.id);
 }
 
 /** Extract frames at scene midpoints and ask a local vision model whether each shows the subject. */

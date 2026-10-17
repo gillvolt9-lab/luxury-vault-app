@@ -43,22 +43,22 @@ function StoryVoice({ id }: { id: string }) {
             const lufsOk = Math.abs(t.loudness.integratedLufs - -14) <= 2, pace = t.wpm >= 140 && t.wpm <= 185;
             return (
               <div key={t.version} className={cn('inset p-3 flex items-center gap-4', k === 0 && s.narrations?.length && 'border-gold/40')}>
-                <div className="w-20"><Badge tone={k === 0 && s.narrations?.length ? 'gold' : 'muted'}>Take v{t.version}</Badge><div className="text-[11px] text-ink-3 mt-1">script v{t.scriptVersion}</div></div>
+                <div className="w-20"><Badge tone={k === 0 && s.narrations?.length ? 'gold' : 'muted'}>Take v{t.version}</Badge><div className="text-[11px] text-ink-3 mt-1">script v{t.scriptVersion}</div><div className="mt-1"><Badge tone={(t.tts?.provider || t.provider) === 'kokoro' ? 'ok' : 'bad'}>{(t.tts?.provider || t.provider) === 'kokoro' ? `Kokoro ${t.tts?.voice || t.voice}` : `${t.tts?.provider || t.provider || 'macOS say'} ${t.voice}`}</Badge></div></div>
                 <audio controls src={media(t.file)} className="h-8 flex-1" />
                 <div className="grid grid-cols-3 gap-3 text-[12px] w-[300px]">
                   <div><div className="text-ink-3 text-[11px]">Loudness</div><div className={cn('tabular', lufsOk ? 'text-ok' : 'text-warn')}>{t.loudness.integratedLufs} LUFS</div></div>
                   <div><div className="text-ink-3 text-[11px]">Pacing</div><div className={cn('tabular', pace ? 'text-ok' : 'text-warn')}>{t.wpm} wpm</div></div>
                   <div><div className="text-ink-3 text-[11px]">Length</div><div className="tabular">{fmt.dur(t.duration)}</div></div>
                 </div>
-                <a href={media(t.srt)} download><Button size="sm" variant="ghost" icon={<Download className="w-3 h-3" />}>SRT</Button></a>
+                <a href={media(t.srt)} download><Button size="sm" variant="ghost" icon={<Download className="w-3 h-3" />}>SRT</Button></a>{t.vtt && <a href={media(t.vtt)} download><Button size="sm" variant="ghost" icon={<Download className="w-3 h-3" />}>VTT</Button></a>}
               </div>);
-          })}</div> : <Empty title="No narration yet">Narration is synthesized with the macOS voice set under Voice & loudness.</Empty>}
+          })}</div> : <Empty title="No narration yet">Narration is synthesized locally with Kokoro (voice set under Voice & loudness).</Empty>}
         </Card>
         {n && <div className="grid grid-cols-[1fr_300px] gap-4">
-          <Card title="Caption timing" subtitle={`${n.cues.length} cues · alignment: ${n.alignment}`}>
+          <Card title="Captions" subtitle={`${n.cues.length} cues · ${typeof n.alignment === 'string' ? n.alignment : `${n.alignment?.method}${n.alignment?.matchedPct ? ` · ${Math.round(n.alignment.matchedPct * 100)}% of words matched` : ''}`} · edit wording below (timing is kept; video re-renders)`}>
             <div className="max-h-[380px] overflow-auto -mr-2 pr-2">
               <table className="w-full text-[12px]"><tbody>{n.cues.map((c: any, i: number) => (
-                <tr key={i} className="border-b border-line last:border-0"><td className="py-1.5 pr-3 tabular text-ink-3 w-28">{c.start.toFixed(2)} → {c.end.toFixed(2)}</td><td className="py-1.5 pr-3 w-24"><Progress value={Math.min(100, ((c.end - c.start) / 3) * 100)} tone={c.end - c.start < 0.7 ? 'rose' : 'gold'} /></td><td className="py-1.5 text-ink-2">{c.text}</td></tr>))}</tbody></table>
+                <tr key={i} className="border-b border-line last:border-0"><td className="py-1.5 pr-3 tabular text-ink-3 w-28">{c.start.toFixed(2)} → {c.end.toFixed(2)}</td><td className="py-1.5 pr-3 w-24"><Progress value={Math.min(100, ((c.end - c.start) / 3) * 100)} tone={c.end - c.start < 0.7 ? 'rose' : 'gold'} /></td><td className="py-1.5 text-ink-2"><CaptionEdit storyId={s.id} index={i} cue={c} onDone={q.reload} /></td></tr>))}</tbody></table>
             </div>
           </Card>
           <Card title="Pacing review">
@@ -88,6 +88,13 @@ function VoiceSettings({ s, onSaved }: { s: any; onSaved: (x: any) => void }) {
     <div className="grid grid-cols-2 gap-4">
       <Card title="Narrator">
         <div className="space-y-4">
+          <Field label="Narration engine"><Segmented value={v.provider} onChange={x => setV({ ...v, provider: x })} options={[{ id: 'kokoro', label: 'Kokoro (channel voice)' }, { id: 'macos_say', label: 'macOS say' }]} /></Field>
+          {v.provider === 'kokoro' && <>
+            <Field label="Kokoro voice" hint="am_adam is the channel voice (American English, male)."><input className="input font-mono" value={v.kokoroVoice} onChange={e => setV({ ...v, kokoroVoice: e.target.value.trim() })} /></Field>
+            <Field label={`Kokoro speed · ${v.kokoroSpeed}×`}><input type="range" min={0.8} max={1.2} step={0.05} value={v.kokoroSpeed} onChange={e => setV({ ...v, kokoroSpeed: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
+            <Field label="If Kokoro is unavailable" hint="The fallback is always labelled; QC blocks non-Kokoro narration while “Require Kokoro” is on."><Segmented value={v.fallback} onChange={x => setV({ ...v, fallback: x })} options={[{ id: 'block', label: 'Stop and alert' }, { id: 'macos_say', label: 'Use macOS say (labelled)' }]} /></Field>
+            <div className="flex items-center justify-between"><span className="text-[12.5px]">Require Kokoro for publishing (QC)</span><Toggle checked={v.requireKokoro} onChange={x => setV({ ...v, requireKokoro: x })} /></div>
+          </>}
           <Field label="Voice" hint="System voices installed on this Mac. Add premium/enhanced voices in System Settings → Accessibility → Spoken Content."><select className="input" value={v.voice} onChange={e => setV({ ...v, voice: e.target.value })}>{(voices.data || [{ name: v.voice, locale: '' }]).map(x => <option key={x.name} value={x.name}>{x.name} {x.locale && `(${x.locale.replace('_', '-')})`}</option>)}</select></Field>
           <Field label={`Speaking rate · ${v.rate} wpm`}><input type="range" min={130} max={220} value={v.rate} onChange={e => setV({ ...v, rate: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
           <Field label="Target loudness (LUFS)" hint="Narration is normalized with EBU R128 loudnorm"><Segmented value={String(v.targetLufs)} onChange={x => setV({ ...v, targetLufs: +x })} options={[{ id: '-16', label: '−16' }, { id: '-14', label: '−14 (YouTube)' }, { id: '-12', label: '−12' }]} /></Field>
@@ -97,7 +104,7 @@ function VoiceSettings({ s, onSaved }: { s: any; onSaved: (x: any) => void }) {
       <Card title="Voice preview" subtitle="Uses the pronunciation dictionary">
         <textarea className="input min-h-24" value={text} onChange={e => setText(e.target.value)} maxLength={400} />
         <div className="flex items-center gap-3 mt-3">
-          <ActionButton icon={<Play className="w-3.5 h-3.5" />} action={async () => { const r = await api('/api/voice/preview', { body: { text, voice: v.voice, rate: v.rate } }); setPreview(media(r.file)); }}>Generate preview</ActionButton>
+          <ActionButton icon={<Play className="w-3.5 h-3.5" />} action={async () => { const r = await api('/api/voice/preview', { body: v.provider === 'kokoro' ? { text, provider: 'kokoro', voice: v.kokoroVoice, speed: v.kokoroSpeed } : { text, provider: 'macos_say', voice: v.voice, rate: v.rate } }); setPreview(media(r.file)); }}>Generate preview</ActionButton>
           {preview && <audio key={preview} src={preview} controls autoPlay className="h-8 flex-1" />}
         </div>
       </Card>
@@ -115,6 +122,10 @@ function CaptionSettings({ s, onSaved }: { s: any; onSaved: (x: any) => void }) 
         <div className="space-y-4">
           <Field label="Theme"><div className="flex gap-2">{Object.entries(THEMES).map(([k, col]) => <button key={k} onClick={() => setC({ ...c, theme: k })} className={cn('flex items-center gap-2 h-9 px-3 rounded-lg border capitalize', c.theme === k ? 'border-gold bg-gold/10' : 'border-line-2')}><span className="w-4 h-4 rounded-full" style={{ background: col }} />{k}</button>)}</div></Field>
           <Field label={`Words per caption · ${c.wordsPerCaption}`}><input type="range" min={2} max={8} value={c.wordsPerCaption} onChange={e => setC({ ...c, wordsPerCaption: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
+          <Field label={`Max characters per caption · ${c.maxChars}`}><input type="range" min={14} max={40} value={c.maxChars} onChange={e => setC({ ...c, maxChars: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
+          <Field label={`Font size · ${c.fontSize}px`} hint="At 1080 px wide; QC warns below 48 px"><input type="range" min={44} max={84} value={c.fontSize} onChange={e => setC({ ...c, fontSize: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
+          <Field label={`Backing panel opacity · ${Math.round(c.panelOpacity * 100)}%`}><input type="range" min={0} max={0.8} step={0.05} value={c.panelOpacity} onChange={e => setC({ ...c, panelOpacity: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
+          <div className="flex items-center justify-between p-3 rounded-lg bg-surface-2 border border-line"><div><div className="text-[12.5px]">Highlight one key word per caption</div><div className="text-[11.5px] text-ink-3">Figures first, otherwise the subject’s name — in the highlight colour</div></div><div className="flex items-center gap-2"><input type="color" value={c.highlightColor} onChange={e => setC({ ...c, highlightColor: e.target.value })} className="w-8 h-8 bg-transparent" aria-label="Highlight colour" /><Toggle checked={c.highlight} onChange={x => setC({ ...c, highlight: x })} /></div></div>
           <Field label={`Bottom safe area · ${c.safeBottomPct}%`} hint="Keeps captions clear of the Shorts title, buttons and progress bar"><input type="range" min={10} max={35} value={c.safeBottomPct} onChange={e => setC({ ...c, safeBottomPct: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
           <div className="flex items-center justify-between p-3 rounded-lg bg-surface-2 border border-line"><div><div className="text-[12.5px]">Burn captions into the video</div><div className="text-[11.5px] text-ink-3">Otherwise a soft subtitle track is embedded</div></div><Toggle checked={c.burnIn} onChange={v => setC({ ...c, burnIn: v })} /></div>
           {tools.data && !tools.data.tools.textRenderer && <Notice tone="warn">The caption renderer (Swift) is unavailable, so captions fall back to a soft subtitle track.</Notice>}
@@ -146,4 +157,15 @@ function Dictionary({ s, onSaved }: { s: any; onSaved: (x: any) => void }) {
           <td className="py-2 text-right"><Button size="sm" variant="ghost" icon={<Play className="w-3 h-3" />} onClick={() => api('/api/voice/preview', { body: { text: w } }).then(r => new Audio(media(r.file)).play())}>Hear</Button><button className="text-ink-3 hover:text-bad ml-2" aria-label={`Remove ${w}`} onClick={() => setD(d.filter(x => x[0] !== w))}><Trash2 className="w-3.5 h-3.5" /></button></td></tr>))}</tbody></table>
     </Card>
   );
+}
+
+function CaptionEdit({ storyId, index, cue, onDone }: { storyId: string; index: number; cue: any; onDone: () => void }) {
+  const [t, setT] = useState(cue.text);
+  const toast = useToast();
+  const save = async () => {
+    if (t.trim() === cue.text) return;
+    try { await api(`/api/stories/${storyId}/captions`, { body: { index, text: t } }); toast('Caption saved — re-render to burn it in', 'success'); onDone(); }
+    catch (e: any) { toast(e.message, 'error'); setT(cue.text); }
+  };
+  return <span className="flex items-center gap-2"><input className="input h-7 text-[12px]" value={t} onChange={e => setT(e.target.value)} onBlur={save} onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} aria-label={`Caption ${index + 1}`} />{cue.highlight && <Badge tone="gold">{cue.highlight}</Badge>}</span>;
 }

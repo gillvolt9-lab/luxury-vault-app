@@ -1,6 +1,6 @@
 // ffmpeg / ffprobe / macOS `say` / Swift text-card helpers.
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './db';
 
@@ -61,6 +61,39 @@ export function voices(): { name: string; locale: string }[] {
 }
 
 /** Synthesize narration with macOS TTS and normalize loudness. */
+/** Two-pass-free loudness normalization of any narration file to AAC stereo 48 kHz. */
+export async function normalizeAudio(input: string, out: string, targetLufs: number) {
+  await run('ffmpeg', ['-hide_banner', '-y', '-i', input, '-af', `loudnorm=I=${targetLufs}:TP=-1.5:LRA=11,aresample=48000`, '-ac', '2', '-c:a', 'aac', '-b:a', '192k', out]);
+  return out;
+}
+
+// ---------------------------------------------------------------- Kokoro TTS (local, Apache-2.0 model hexgrad/Kokoro-82M)
+// The Kokoro env lives with the installed app's data; dev/test services (other data dirs) reuse it read-only.
+const KOKORO_DIR = process.env.LV_KOKORO_DIR || [path.join(DATA_DIR, 'kokoro'), path.join(process.env.HOME || '', 'Library/Application Support/com.luxuryvault.app.main/kokoro')].find(d => existsSync(path.join(d, 'venv'))) || path.join(DATA_DIR, 'kokoro');
+const KOKORO_PY = path.join(KOKORO_DIR, 'venv', 'bin', 'python');
+const kokoroScript = () => [process.env.LV_RESOURCES && path.join(process.env.LV_RESOURCES, 'kokoro_tts.py'), path.join(process.cwd(), 'scripts', 'kokoro_tts.py')].find(p => p && existsSync(p)) || null;
+export function kokoroStatus() {
+  const script = kokoroScript();
+  const model = existsSync(path.join(KOKORO_DIR, 'hf', 'hub', 'models--hexgrad--Kokoro-82M'));
+  return { installed: existsSync(KOKORO_PY) && !!script, modelCached: model, python: existsSync(KOKORO_PY), script: !!script, dir: KOKORO_DIR };
+}
+export type KokoroResult = { provider: 'kokoro'; kokoro_version: string; model: string; voice: string; speed: number; sample_rate: number; duration: number; segments: { index: number; start: number; end: number }[]; words: { word: string; start: number; end: number; segment: number }[]; timed_words: number; elapsed_s: number };
+/** Synthesize segments with Kokoro; writes the raw WAV and returns word timings + provenance. */
+export async function kokoroSynthesize(segments: string[], wavOut: string, voice: string, speed: number): Promise<KokoroResult> {
+  const st = kokoroStatus();
+  if (!st.installed) throw new Error('Kokoro is not installed (expected a Python env in the app data folder)');
+  const spec = wavOut.replace(/\.wav$/, '.kokoro-spec.json'), meta = wavOut.replace(/\.wav$/, '.kokoro.json');
+  writeFileSync(spec, JSON.stringify({ segments, voice, speed, out_wav: wavOut, out_json: meta, pause: 0.18 }));
+  await new Promise<void>((resolve, reject) => {
+    const p = spawn(KOKORO_PY, [kokoroScript()!, spec], { env: { ...process.env, HF_HOME: path.join(KOKORO_DIR, 'hf'), HF_HUB_OFFLINE: st.modelCached ? '1' : '0', TOKENIZERS_PARALLELISM: 'false', PYTHONWARNINGS: 'ignore' }, stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = ''; p.stderr.on('data', d => { err = (err + d).slice(-4000); });
+    const t = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('Kokoro timed out')); }, 10 * 60_000);
+    p.on('error', e => { clearTimeout(t); reject(e); });
+    p.on('close', code => { clearTimeout(t); code === 0 ? resolve() : reject(new Error(`Kokoro exited ${code}: ${err.split('\n').filter(l => /Error|error:/.test(l)).slice(-2).join(' | ') || err.slice(-300)}`)); });
+  });
+  return JSON.parse(readFileSync(meta, 'utf8'));
+}
+
 export async function narrate(text: string, out: string, voice: string, rate: number, targetLufs: number) {
   const aiff = out.replace(/\.\w+$/, '.aiff');
   const txt = out.replace(/\.\w+$/, '.txt');
@@ -75,7 +108,7 @@ let textcardsBin: string | null = null;
 /** Compile the Swift text renderer once; null if Swift is unavailable. */
 export async function textcards(): Promise<string | null> {
   if (textcardsBin && existsSync(textcardsBin)) return textcardsBin;
-  const bin = path.join(DATA_DIR, 'bin', 'textcards');
+  const bin = path.join(DATA_DIR, 'bin', 'textcards-v2'); // bump when scripts/textcards.swift changes
   const candidates = [process.env.LV_TEXTCARDS, bin].filter(Boolean) as string[];
   for (const c of candidates) if (existsSync(c)) return (textcardsBin = c);
   const src = [process.env.LV_RESOURCES && path.join(process.env.LV_RESOURCES, 'textcards.swift'), path.join(process.cwd(), 'scripts', 'textcards.swift')].find(p => p && existsSync(p));
@@ -84,12 +117,14 @@ export async function textcards(): Promise<string | null> {
   catch { return null; }
 }
 
-export type TextCard = { text: string; out: string; w: number; h: number; size: number; color: string; y: number; stroke?: number; shade?: boolean; maxWidth?: number; font?: string };
+export type TextCard = { text: string; out: string; w: number; h: number; size: number; color: string; y: number; stroke?: number; shade?: boolean; maxWidth?: number; font?: string; highlight?: string; highlightColor?: string; shadeAlpha?: number };
 export async function renderTextCards(cards: TextCard[], specPath: string) {
   const bin = await textcards();
   if (!bin) throw new Error('Text renderer unavailable (Swift toolchain missing)');
   writeFileSync(specPath, JSON.stringify(cards));
-  await run(bin, [specPath]);
+  const { stdout } = await run(bin, [specPath]);
+  // The renderer prints the drawn text box of each card (pixels, top-left origin) for safe-area checks.
+  try { return JSON.parse(stdout.trim().split('\n').pop() || '[]') as { out: string; x: number; y: number; w: number; h: number; fontSize: number }[]; } catch { return []; }
 }
 
 export async function tools() {

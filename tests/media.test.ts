@@ -3,7 +3,7 @@ import { DATA } from './env';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync } from 'node:fs';
 import { docs, jobs, MEDIA_DIR } from '../src/server/db';
 import { updateSettings } from '../src/server/settings';
 import { voice, footage, render, qc, pkg, registerAsset, mediaPath, rightsForLicense, matchSubject } from './pipeline-exports';
@@ -48,12 +48,17 @@ test('setup: owned footage + story with verified research and script', async () 
   storyId = st.id;
 });
 
-test('narration: real TTS, loudness-normalised, captions aligned', async () => {
+test('narration: Kokoro am_adam, loudness-normalised, word-timed captions, SRT + VTT', async () => {
   await voice(docs.get('story', storyId)!, noop);
   const n = docs.get('story', storyId)!.narrations[0];
+  assert.equal(n.tts.provider, 'kokoro'); assert.equal(n.tts.voice, 'am_adam'); assert.equal(n.tts.model, 'hexgrad/Kokoro-82M');
   assert.ok(n.duration > 10 && n.duration < 60, `narration ${n.duration}s`);
   assert.ok(Math.abs(n.loudness.integratedLufs - -14) < 2.5, `loudness ${n.loudness.integratedLufs}`);
-  assert.ok(n.cues.length > 5);
+  assert.ok(n.loudness.truePeak <= -1, `true peak ${n.loudness.truePeak}`);
+  assert.match(n.alignment.method, /kokoro/); assert.ok(n.alignment.matchedPct >= 0.85, `sync ${n.alignment.matchedPct}`);
+  assert.ok(n.cues.length > 5 && n.cues.every((c: any) => c.text.split(' ').length <= 5));
+  assert.equal(n.segments.length, 5, 'hook + 3 sections + ending');
+  for (const f of [n.file, n.srt, n.vtt, n.tts.rawFile]) assert.ok(existsSync(mediaPath(f)), `${f} on disk`);
 });
 
 test('footage: owned clips matched as exact subject; nothing irrelevant selected', async () => {
@@ -77,17 +82,32 @@ test('render: genuine playable H.264/AAC 1080x1920 artifact with crossfades and 
   assert.ok(Math.abs(p.duration - s.narrations[0].duration) < 0.5, `duration ${p.duration} vs ${s.narrations[0].duration}`);
   assert.match(r.transitions, /crossfade/);
   assert.equal(r.captionMode, 'burned-in');
+  assert.match(r.syncMethod, /segment timestamps/);
+  assert.ok(r.captionBoxes.length === s.narrations[0].cues.length, 'caption geometry recorded');
   assert.ok(r.scenes.every((x: any) => x.subject === 'exact'));
   const dec = await run('ffmpeg', ['-v', 'error', '-i', mediaPath(r.file), '-f', 'null', '-']);
   assert.equal(dec.stderr.trim(), '', 'decodes without errors');
 });
 
-test('QC passes the clean render', async () => {
+test('package: titles, tags, category, 3 thumbnail concepts (needs local Ollama)', async t => {
+  if (!(await fetch('http://127.0.0.1:11434/api/tags').then(r => r.ok).catch(() => false))) return t.skip('Ollama not running');
+  await pkg(docs.get('story', storyId)!, noop);
+  const p = docs.get('story', storyId)!.package;
+  assert.ok(p.titles.length >= 2 && p.titles.every((x: any) => x.text.length <= 100));
+  assert.ok(p.tags.length >= 1 && p.tags.join(',').length <= 500);
+  assert.ok(p.categoryId);
+  assert.equal(p.thumbnails.length, 3);
+  for (const th of p.thumbnails) { assert.equal(th.spec.width, 1280); assert.equal(th.spec.height, 720); assert.ok(th.spec.bytes <= 2_000_000); }
+  assert.ok(!p.consistency.filter((c: any) => !c.ok).map((c: any) => c.check).includes('Title names the subject'));
+});
+
+test('QC passes the clean render (full production gate)', async () => {
   await qc(docs.get('story', storyId)!, noop);
   afterStage(storyId, 'qc');
   const rep = docs.get('story', storyId)!.qc[0];
   const fails = rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => `${c.label}: ${c.finding}`);
   assert.deepEqual(fails, []);
+  for (const label of ['Kokoro voice used', 'Caption sync method', 'Caption safe area', 'Subtitle files', 'Thumbnail', 'Metadata', 'Production files persisted']) assert.ok(rep.checks.some((c: any) => c.label === label && c.status !== 'fail'), label);
   assert.match(rep.verdict, /^PASS/);
   assert.notEqual(docs.get('story', storyId)!.status, 'blocked');
 });
@@ -114,19 +134,8 @@ test('QC blocks a deliberately defective render (black + silent section) and the
   await qc(docs.get('story', storyId)!, noop);
 });
 
-test('metadata package is generated and consistent (needs local Ollama)', async t => {
-  if (!(await fetch('http://127.0.0.1:11434/api/tags').then(r => r.ok).catch(() => false))) return t.skip('Ollama not running');
-  await pkg(docs.get('story', storyId)!, noop);
-  const p = docs.get('story', storyId)!.package;
-  assert.ok(p.titles.length >= 2); assert.equal(p.thumbnails.length, 3);
-  for (const t of p.thumbnails) assert.ok((await probe(mediaPath(t.file))).video!.width === 1280);
-  const failed = p.consistency.filter((c: any) => !c.ok).map((c: any) => c.check);
-  assert.ok(!failed.includes('Title names the subject'), `consistency: ${failed}`);
-});
-
 test('dry-run publication never claims a real upload', async () => {
   const s = docs.get('story', storyId)!;
-  if (!s.package) docs.put('story', { id: storyId, package: { title: 'The Aurelia Chronograph', description: 'x', hashtags: [], thumbnails: [], thumbnail: null } });
   docs.put('story', { id: storyId, status: 'approved', slot: new Date(Date.now() + 36e5).toISOString() });
   const j = jobs.enqueue(storyId, 'publish')!;
   const claimed = jobs.claim('test', ['publish'], 'local')!;

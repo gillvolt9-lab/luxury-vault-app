@@ -1,6 +1,6 @@
 // Runnable self-check: `npm run check`
 import assert from 'node:assert/strict';
-import { jaccard, numbersIn, categorize, buildCaptions, toSrt, analyzeScript, applyPronunciations, titleScore } from './text';
+import { jaccard, numbersIn, categorize, buildCaptions, toSrt, analyzeScript, applyPronunciations, titleScore, alignWords, cuesFromWords, toVtt } from './text';
 import { zonedToUtc } from './runner';
 
 assert.ok(jaccard('Rolex Daytona sells for record price', 'Record price for Rolex Daytona at auction') > 0.45);
@@ -27,5 +27,17 @@ assert.ok(titleScore('THIS IS SHOCKING!!', 'Rolex').score < 50);
 // DST: 10:00 New York in January is 15:00Z, in July 14:00Z.
 assert.equal(zonedToUtc(2026, 1, 15, 10, 0, 'America/New_York').toISOString(), '2026-01-15T15:00:00.000Z');
 assert.equal(zonedToUtc(2026, 7, 15, 10, 0, 'America/New_York').toISOString(), '2026-07-15T14:00:00.000Z');
+// Word alignment: respelled pronunciation and split numbers still map back to the script's own words.
+const spoken = [['Why',0.2,0.4],['does',0.4,0.6],['a',0.6,0.7],['Pah-tek',0.7,1.0],['Fill-eep',1.0,1.4],['cost',1.4,1.7],['31',1.7,2.1],['million?',2.1,2.6],['Only',3.0,3.3],['four',3.3,3.6],['exist.',3.6,4.0]].map(([w,s,e]) => ({ word: w as string, start: s as number, end: e as number }));
+const al = alignWords('Why does a Patek Philippe cost 31 million? Only four exist.', spoken, 4.2);
+assert.equal(al.words.length, 11);
+assert.ok(al.matchedPct > 0.7 && al.matchedPct < 1, `matched ${al.matchedPct}`);
+assert.ok(al.words[3].start >= 0.7 && al.words[4].end <= 1.4, 'respelled words interpolated inside the spoken span');
+const cs = cuesFromWords(al.words, { maxWords: 4, maxChars: 26, emphasis: ['Patek', 'Philippe'] });
+assert.equal(cs[0].text, 'Why does a Patek');
+assert.ok(cs.every((c, i) => i === 0 || c.start >= cs[i - 1].end - 1e-9), 'no overlapping cues');
+assert.ok(cs.some(c => c.highlight === '31'), 'figures are emphasised');
+assert.ok(cs.filter(c => c.highlight).length <= cs.length, 'at most one highlight per cue');
+assert.match(toVtt(cs), /^WEBVTT\n\n00:00:00\.200 --> /);
 console.log('text/runner checks passed');
 process.exit(0);

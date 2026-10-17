@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils';
 import { api, useApi, STAGE_LABEL } from '@/lib/api';
 import { ActionButton, Empty, Notice } from './ui';
 
-export const STAGES = ['research', 'script', 'voice', 'footage', 'render', 'qc', 'package', 'publish'];
+export const STAGES = ['research', 'script', 'voice', 'footage', 'render', 'package', 'qc', 'publish'];
 const OUT: Record<string, string> = { research: 'research', script: 'scripts', voice: 'narrations', footage: 'footage', render: 'renders', qc: 'qc', package: 'package', publish: 'publication' };
 export const stageDone = (s: any, st: string) => { const v = s?.[OUT[st]]; return Array.isArray(v) ? v.length > 0 : !!v; };
 export const currentScript = (s: any) => s?.scripts?.find((x: any) => x.version === s.scriptVersion) || s?.scripts?.[s.scripts.length - 1];

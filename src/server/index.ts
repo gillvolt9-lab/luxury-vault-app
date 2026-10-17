@@ -8,11 +8,11 @@ import { docs, jobs, events, kv, uid, DATA_DIR, MEDIA_DIR, backup, scheduleResto
 import { getSettings, updateSettings } from './settings';
 import { getSecret, setSecret, secretStatus, SECRET_KEYS } from './secrets';
 import { llmStatus, monthSpend } from './llm';
-import { tools, voices, narrate, probe, run } from './media';
-import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, currentScript } from './pipeline';
+import { tools, voices, narrate, probe, run, kokoroStatus, kokoroSynthesize, normalizeAudio } from './media';
+import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, mediaPath, currentScript } from './pipeline';
 import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage } from './runner';
 import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
-import { applyPronunciations, analyzeScript, tokens } from './text';
+import { applyPronunciations, analyzeScript, tokens, toSrt, toVtt } from './text';
 
 const app = express();
 const PORT = Number(process.env.LV_PORT || 3199);
@@ -100,7 +100,7 @@ app.get('/api/diagnostics', h(async () => {
   toolCache = null;
   const dbFile = path.join(DATA_DIR, 'vault.db');
   return {
-    tools: await getTools(), llm: await llmStatus(), youtube: youtubeStatus(), secrets: secretStatus(),
+    tools: await getTools(), kokoro: kokoroStatus(), llm: await llmStatus(), youtube: youtubeStatus(), secrets: secretStatus(),
     storage: { dataDir: DATA_DIR, dbBytes: existsSync(dbFile) ? statSync(dbFile).size : 0, mediaDir: MEDIA_DIR },
     host: { hostname: os.hostname(), platform: `${os.platform()} ${os.release()}`, cpus: os.cpus().length, memGb: +(os.totalmem() / 1e9).toFixed(1), freeMemGb: +(os.freemem() / 1e9).toFixed(1), uptimeH: +(os.uptime() / 3600).toFixed(1), node: process.version },
     server: { port: PORT, host: HOST, pid: process.pid, logFile: process.env.LV_LOG_FILE || null },
@@ -302,15 +302,33 @@ app.post('/api/stories/:id/footage/candidate', h(req => {
   events.log('info', 'footage', patch.rejected ? `Rejected “${c.title}”: ${patch.rejectReason}` : clipStart !== undefined ? `Clip start for “${c.title}” set to ${patch.clipStart}s` : `Restored “${c.title}”`, st.id);
   return invalidateFrom(docs.get('story', st.id)!, 'render');
 }));
+// Edit caption wording (timing is kept from the narration); the render is invalidated so captions are re-burned.
+app.post('/api/stories/:id/captions', h(req => {
+  const st = story(P(req, 'id'));
+  const nar = st.narrations?.[0];
+  if (!nar) throw new Error('No narration yet');
+  if (st.publication?.videoId) throw new Error('Already uploaded');
+  const { index, text, highlight } = req.body;
+  const cue = nar.cues[Number(index)];
+  if (!cue) throw notFound('Caption');
+  if (typeof text !== 'string' || !text.trim() || text.length > 80) throw new Error('Caption text must be 1–80 characters');
+  const cues = nar.cues.map((c: any, i: number) => i === Number(index) ? { ...c, text: text.trim(), highlight: highlight === undefined ? c.highlight : (highlight || null), edited: true } : c);
+  writeFileSync(mediaPath(nar.srt), toSrt(cues)); if (nar.vtt) writeFileSync(mediaPath(nar.vtt), toVtt(cues));
+  docs.put('story', { id: st.id, narrations: [{ ...nar, cues }] });
+  events.log('info', 'captions', `Caption ${Number(index) + 1} edited`, st.id);
+  return invalidateFrom(docs.get('story', st.id)!, 'render');
+}));
 app.post('/api/stories/:id/package', h(req => {
   const st = story(P(req, 'id'));
   if (!st.package) throw new Error('No package yet');
   if (st.publication?.videoId) throw new Error('Already uploaded; edit metadata on YouTube');
-  const { title, description, thumbnail, hashtags } = req.body;
+  const { title, description, thumbnail, hashtags, tags, categoryId, madeForKids, containsSyntheticMedia } = req.body;
+  if (tags !== undefined && (!Array.isArray(tags) || tags.some((t: any) => typeof t !== 'string') || tags.join(',').length > 500)) throw new Error('Tags must be text and total at most 500 characters');
+  if (categoryId !== undefined && !/^\d{1,2}$/.test(String(categoryId))) throw new Error('Invalid YouTube category');
   if (title !== undefined && (title.length < 5 || title.length > 100)) throw new Error('Title must be 5–100 characters');
   if (thumbnail && !st.package.thumbnails.some((t: any) => t.file === thumbnail)) throw new Error('Unknown thumbnail');
   events.log('info', 'package', 'Publishing package edited', st.id);
-  return docs.put('story', { id: st.id, package: { ...st.package, ...(title !== undefined && { title }), ...(description !== undefined && { description }), ...(thumbnail && { thumbnail }), ...(hashtags && { hashtags }) } });
+  return docs.put('story', { id: st.id, package: { ...st.package, ...(title !== undefined && { title }), ...(description !== undefined && { description }), ...(thumbnail && { thumbnail }), ...(hashtags && { hashtags }), ...(tags && { tags }), ...(categoryId !== undefined && { categoryId: String(categoryId) }), ...(madeForKids !== undefined && { madeForKids: !!madeForKids }), ...(containsSyntheticMedia !== undefined && { containsSyntheticMedia: !!containsSyntheticMedia }), reviewedAt: new Date().toISOString() } });
 }));
 
 // ---------------------------------------------------------------- jobs
@@ -370,8 +388,15 @@ app.post('/api/voice/preview', h(async req => {
   const s = getSettings();
   const dir = path.join(MEDIA_DIR, 'previews'); mkdirSync(dir, { recursive: true });
   const out = path.join(dir, `preview-${uid()}.m4a`);
+  const provider = req.body.provider || s.voice.provider;
+  if (provider === 'kokoro') {
+    const wav = out.replace(/\.m4a$/, '.wav');
+    const k = await kokoroSynthesize([applyPronunciations(text, s.pronunciations)], wav, voice || s.voice.kokoroVoice, Number(req.body.speed) || s.voice.kokoroSpeed);
+    await normalizeAudio(wav, out, s.voice.targetLufs);
+    return { file: mediaUrl(out), duration: (await probe(out)).duration, provider: 'kokoro', voice: k.voice, model: k.model };
+  }
   await narrate(applyPronunciations(text, s.pronunciations), out, voice || s.voice.voice, Number(rate) || s.voice.rate, s.voice.targetLufs);
-  return { file: mediaUrl(out), duration: (await probe(out)).duration };
+  return { file: mediaUrl(out), duration: (await probe(out)).duration, provider: 'macos_say', voice: voice || s.voice.voice };
 }));
 
 // ---------------------------------------------------------------- events / audit
@@ -400,8 +425,8 @@ const workerAuth = (req: Request) => {
 app.post('/api/worker/heartbeat', h(req => { workerAuth(req); const { id, name, capabilities, load } = req.body; if (!id) throw new Error('id required'); return docs.put('worker', { id, name: name || id, type: 'remote', status: 'online', capabilities, load, lastSeen: new Date().toISOString() }); }));
 // Remote worker protocol. Every call is token-authenticated; a job is owned by exactly one worker
 // under a renewable 5-minute lease, and progress/complete/fail from a non-owner are refused (409).
-const REMOTE_KINDS: Record<string, string[]> = { cloud: ['discover', 'research', 'script', 'package'], local: ['voice', 'footage', 'render', 'qc', 'publish', 'discover', 'research', 'script', 'package'] };
-const STAGE_OUTPUT: Record<string, string> = { research: 'research', script: 'scripts', package: 'package' };
+const REMOTE_KINDS: Record<string, string[]> = { cloud: ['discover', 'research', 'script'], local: ['voice', 'footage', 'render', 'qc', 'publish', 'discover', 'research', 'script', 'package'] };
+const STAGE_OUTPUT: Record<string, string> = { research: 'research', script: 'scripts' }; // package needs the local render
 app.post('/api/worker/claim', h(req => {
   workerAuth(req);
   const { id, capabilities = [], target = 'cloud' } = req.body;

@@ -73,11 +73,11 @@ function apiError(status: number, text: string) {
 }
 
 /** Start a resumable upload session; the returned URI is persisted so a retry resumes instead of re-uploading. */
-export async function startUpload(size: number, meta: { title: string; description: string; tags: string[]; publishAt?: string | null; privacy: 'private' | 'unlisted' | 'public' }) {
+export async function startUpload(size: number, meta: { title: string; description: string; tags: string[]; publishAt?: string | null; privacy: 'private' | 'unlisted' | 'public'; categoryId?: string; madeForKids?: boolean; containsSyntheticMedia?: boolean; defaultLanguage?: string }) {
   // Public videos with a future slot upload private and YouTube publishes them at publishAt.
   const scheduled = meta.privacy === 'public' && !!meta.publishAt && Date.parse(meta.publishAt) > Date.now() + 15 * 60_000;
   const privacyStatus = scheduled ? 'private' : meta.privacy;
-  const body = { snippet: { title: meta.title.slice(0, 100), description: meta.description.slice(0, 5000), tags: meta.tags.slice(0, 15), categoryId: '19' }, status: { privacyStatus, ...(scheduled ? { publishAt: new Date(meta.publishAt!).toISOString() } : {}), selfDeclaredMadeForKids: false } };
+  const body = { snippet: { title: meta.title.slice(0, 100), description: meta.description.slice(0, 5000), tags: meta.tags, categoryId: meta.categoryId || '22', ...(meta.defaultLanguage ? { defaultLanguage: meta.defaultLanguage, defaultAudioLanguage: meta.defaultLanguage } : {}) }, status: { privacyStatus, ...(scheduled ? { publishAt: new Date(meta.publishAt!).toISOString() } : {}), selfDeclaredMadeForKids: !!meta.madeForKids, containsSyntheticMedia: !!meta.containsSyntheticMedia } };
   const init = await fetch(`${API}/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status`, { method: 'POST', headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', 'X-Upload-Content-Length': String(size), 'X-Upload-Content-Type': 'video/mp4' }, body: JSON.stringify(body) });
   if (!init.ok) throw apiError(init.status, `upload init: ${(await init.text()).slice(0, 300)}`);
   const location = init.headers.get('location');

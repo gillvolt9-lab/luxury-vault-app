@@ -140,3 +140,73 @@ export function titleScore(title: string, entity: string) {
   if (title === title.toUpperCase() && /[A-Z]/.test(title)) { s -= 15; notes.push('All caps.'); }
   return { score: Math.max(0, s), notes };
 }
+
+
+// ---------------------------------------------------------------- word-timed captions
+export type TimedWord = { word: string; start: number; end: number };
+export type Cue = { start: number; end: number; text: string; highlight?: string | null; words: number };
+const norm = (w: string) => wordsToDigits(w).toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '');
+
+/** Map each script word to a time using the TTS word timestamps (LCS alignment on normalized tokens).
+ *  Unmatched words (respellings, symbols) are interpolated between their matched neighbours. */
+export function alignWords(script: string, spoken: TimedWord[], duration: number) {
+  const words = script.split(/\s+/).filter(Boolean);
+  const a = words.map(norm), b = spoken.map(w => norm(w.word));
+  const n = a.length, m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] && a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const timed: (TimedWord | null)[] = new Array(n).fill(null);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (a[i] && a[i] === b[j]) { timed[i] = { word: words[i], start: spoken[j].start, end: spoken[j].end }; i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++; else j++;
+  }
+  const matched = timed.filter(Boolean).length;
+  for (let i = 0; i < n; i++) if (!timed[i]) {
+    let p = i - 1; while (p >= 0 && !timed[p]) p--;
+    let q = i + 1; while (q < n && !timed[q]) q++;
+    const t0 = p >= 0 ? timed[p]!.end : 0, t1 = q < n ? timed[q]!.start : duration;
+    const span = q - p - 1, k = i - p - 1, step = Math.max(0, t1 - t0) / Math.max(1, span);
+    timed[i] = { word: words[i], start: +(t0 + k * step).toFixed(3), end: +(t0 + (k + 1) * step).toFixed(3) };
+  }
+  return { words: timed as TimedWord[], matchedPct: n ? matched / n : 0 };
+}
+
+/** Phrase-aware caption cues from timed words: break on punctuation, max words/characters per screen. */
+export function cuesFromWords(tw: TimedWord[], opts: { maxWords: number; maxChars: number; emphasis: string[] }) {
+  const cues: Cue[] = [];
+  let cur: TimedWord[] = [];
+  const flush = () => {
+    if (!cur.length) return;
+    const text = cur.map(w => w.word).join(' ');
+    cues.push({ start: cur[0].start, end: cur[cur.length - 1].end, text, words: cur.length, highlight: pickEmphasis(cur.map(w => w.word), opts.emphasis) });
+    cur = [];
+  };
+  for (const w of tw) {
+    const next = [...cur, w].map(x => x.word).join(' ');
+    if (cur.length && (cur.length >= opts.maxWords || next.length > opts.maxChars)) flush();
+    cur.push(w);
+    if (/[.!?;:]["”’)]?$/.test(w.word) || (/,$/.test(w.word) && cur.length >= 2)) flush();
+  }
+  flush();
+  // Hold each cue until the next one starts (no flicker between words), minimum 0.6 s on screen where possible.
+  for (let i = 0; i < cues.length; i++) {
+    const nextStart = cues[i + 1]?.start ?? cues[i].end + 0.25;
+    cues[i].end = +Math.max(cues[i].end, Math.min(nextStart, cues[i].start + 0.6)).toFixed(3);
+    if (cues[i + 1] && cues[i].end > nextStart) cues[i].end = nextStart;
+    if (cues[i + 1] && nextStart - cues[i].end < 0.35) cues[i].end = nextStart;
+  }
+  return cues;
+}
+
+/** Emphasise sparingly: a figure first, otherwise a subject word; never more than one per cue. */
+function pickEmphasis(words: string[], emphasis: string[]) {
+  const clean = (w: string) => w.replace(/^["“‘(]+|[.,!?;:"”’)]+$/g, '');
+  const num = words.map(clean).find(w => /\d/.test(wordsToDigits(w)) && w.length <= 14);
+  if (num) return num;
+  const set = new Set(emphasis.map(e => e.toLowerCase()));
+  return words.map(clean).find(w => set.has(w.toLowerCase()) && w.length > 2) || null;
+}
+
+const vttTs = (s: number) => toSrtTs(s).replace(',', '.');
+const toSrtTs = (s: number) => { const ms = Math.round(s * 1000); const h = Math.floor(ms / 36e5), m = Math.floor(ms / 6e4) % 60, sec = Math.floor(ms / 1000) % 60; return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`; };
+export const toVtt = (cues: { start: number; end: number; text: string }[]) => 'WEBVTT\n\n' + cues.map(c => `${vttTs(c.start)} --> ${vttTs(c.end)}\n${c.text}\n`).join('\n');
