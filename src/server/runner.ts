@@ -1,6 +1,6 @@
 // Automated Channel Runner: scheduler tick + local worker. The runner state
 // (running/paused/stopped) is enforced here, not just shown in the UI.
-import { execFile } from 'node:child_process';
+import { execFile, spawn, ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import { docs, jobs, events, Doc, Job, classify, JobError } from './db';
 import { getSettings, updateSettings } from './settings';
@@ -210,7 +210,14 @@ const LIGHT = ['discover', 'research', 'script', 'package', 'footage'];
 const HEAVY = ['voice', 'render', 'qc', 'publish'];
 const lanes = { light: null as Job | null, heavy: null as Job | null };
 
+/** Never rejects: a failure while *recording* a failure (e.g. disk full) must not crash the service.
+ *  The job then stays "running" until its lease expires and the reaper requeues it. */
 export async function runJob(job: Job, worker: string) {
+  try { await runJobInner(job, worker); }
+  catch (e: any) { console.error(`[runner] could not record outcome of ${job.kind} ${job.id}: ${e?.message}`); }
+}
+
+async function runJobInner(job: Job, worker: string) {
   const report = (p: number, d?: string) => { jobs.progress(job.id, p, d, worker); };
   const label = `${job.kind}${job.story_id !== '_system' ? '' : ' (system)'}`;
   try {
@@ -245,14 +252,28 @@ export async function runJob(job: Job, worker: string) {
 }
 
 function heartbeatLocal() {
+  try { heartbeatLocalInner(); } catch (e: any) { console.error(`[runner] heartbeat failed: ${e?.message}`); }
+}
+function heartbeatLocalInner() {
   const cpus = os.cpus().length;
   docs.put('worker', { id: LOCAL_WORKER, name: `This Mac (${os.hostname().split('.')[0]})`, type: 'local', status: lanes.light || lanes.heavy ? 'busy' : getSettings().runner.useLocal ? 'online' : 'disabled', capabilities: [...LIGHT, ...HEAVY], load: +(os.loadavg()[0] / cpus).toFixed(2), memFreeGb: +(os.freemem() / 1e9).toFixed(1), current: [lanes.light, lanes.heavy].filter(Boolean).map(j => ({ id: j!.id, kind: j!.kind, storyId: j!.story_id })), lastSeen: new Date().toISOString(), platform: `${os.platform()} ${os.arch()}` });
 }
 
+// While the runner is "running" on macOS, hold an idle-sleep assertion (caffeinate -i) so a sleeping Mac
+// does not silently miss slots. Released when paused/stopped or when this process exits (-w pid).
+let awake: ChildProcess | null = null;
+export function syncAwake() {
+  const want = process.platform === 'darwin' && getSettings().runner.state === 'running' && !process.env.LV_NO_LOOPS;
+  if (want && !awake) { awake = spawn('caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' }); awake.unref(); awake.on('exit', () => { awake = null; }); }
+  if (!want && awake) { awake.kill(); awake = null; }
+}
+
 export function startLoops() {
+  process.on('unhandledRejection', e => console.error(`[service] unhandled rejection: ${(e as any)?.message || e}`));
+  syncAwake();
   const recovered = jobs.requeueWorker(LOCAL_WORKER);
   if (recovered) events.log('warn', 'runner', `Recovered ${recovered} job(s) interrupted by the previous shutdown`);
-  setInterval(() => { tick().catch(e => events.log('error', 'runner', `Tick failed: ${e.message}`)); }, 15_000);
+  setInterval(() => { syncAwake(); tick().catch(e => { try { events.log('error', 'runner', `Tick failed: ${e.message}`); } catch { console.error(`[runner] tick failed: ${e.message}`); } }); }, 15_000);
   setInterval(heartbeatLocal, 5_000);
   heartbeatLocal();
   setInterval(() => {
@@ -272,6 +293,7 @@ export function startLoops() {
 
 export function setRunnerState(state: 'running' | 'paused' | 'stopped', by = 'user') {
   updateSettings({ runner: { state } });
+  syncAwake();
   let cancelled = 0;
   if (state === 'stopped') cancelled = jobs.cancelQueued();
   events.log(state === 'running' ? 'success' : 'warn', 'runner', `Runner ${state} by ${by}${cancelled ? ` — ${cancelled} queued job(s) cancelled` : ''}`);
