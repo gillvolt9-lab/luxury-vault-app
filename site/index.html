@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Luxury Vault — Automate · Create · Grow</title>
+  <meta name="description" content="Luxury Vault is a macOS desktop studio that researches, writes, narrates, edits and quality-checks short luxury videos for its owner's YouTube channel, with human approval before anything is published.">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site">
+    <div class="wrap">
+      <a class="brand" href="./" aria-label="Luxury Vault home">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="g" x1="0" x2="1" y1="0" y2="1"><stop offset="0" stop-color="#f1d590"/><stop offset="1" stop-color="#b8913f"/></linearGradient></defs><path d="M16 2 28 8v9c0 6.5-5 11.5-12 13C9 28.5 4 23.5 4 17V8z" fill="none" stroke="url(#g)" stroke-width="1.4"/><path d="M10 10l6 13 6-13M13 10h6" fill="none" stroke="url(#g)" stroke-width="1.4"/></svg>
+        <span><span class="brand-name">LUXURY VAULT</span><span class="brand-tag">AUTOMATE · CREATE · GROW</span></span>
+      </a>
+      <nav class="site" aria-label="Site"><a href="#how">How it works</a><a href="#youtube">YouTube</a><a href="privacy/">Privacy</a></nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap">
+        <div class="eyebrow">macOS desktop studio</div>
+        <h1>Considered stories about the world’s finest things.</h1>
+        <p class="lead">Luxury Vault is a desktop application that helps its owner produce short, fact-checked videos about luxury watches, cars, travel and design, and publish them to their own YouTube channel, with a human approving every video.</p>
+        <div class="cta"><a class="btn primary" href="#how">See how it works</a><a class="btn" href="privacy/">Privacy policy</a></div>
+      </div>
+    </section>
+
+    <section class="block" id="how">
+      <div class="wrap">
+        <h2>From idea to finished Short</h2>
+        <p class="sub">Every step runs on the owner’s Mac. The app keeps a full audit trail and blocks any video that fails its quality checks.</p>
+        <ol class="steps">
+          <li><strong>Discover</strong>Scores news and evergreen topics for relevance and freshness.</li>
+          <li><strong>Research</strong>Extracts claims and checks each one against its sources.</li>
+          <li><strong>Script</strong>Writes from verified facts only; unsupported figures are flagged.</li>
+          <li><strong>Narrate</strong>Synthesises narration, normalises loudness and times captions.</li>
+          <li><strong>Footage</strong>Finds licensed footage of the actual subject and records its rights.</li>
+          <li><strong>Render &amp; QC</strong>Encodes the video, then inspects the real file before release.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="block">
+      <div class="wrap">
+        <h2>Principles</h2>
+        <p class="sub">Built to be trustworthy rather than merely automatic.</p>
+        <div class="grid">
+          <div class="card"><div class="num">I</div><h3>Local first</h3><p>Projects, media and credentials stay on the owner’s Mac. There is no Luxury Vault server that collects user data.</p></div>
+          <div class="card"><div class="num">II</div><h3>Human approval</h3><p>Nothing is uploaded until the owner approves it and explicitly enables live publishing. Publishing is a dry run by default.</p></div>
+          <div class="card"><div class="num">III</div><h3>Licensed media</h3><p>Footage is used only when its license permits it. Each asset’s author and license are credited and recorded.</p></div>
+          <div class="card"><div class="num">IV</div><h3>Honest status</h3><p>A video is shown as published only when YouTube itself reports it public. Failures are recorded rather than hidden.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="youtube">
+      <div class="wrap narrow">
+        <h2>How Luxury Vault uses YouTube</h2>
+        <p>Luxury Vault uses the YouTube API Services. After the owner signs in with Google and grants permission, the app:</p>
+        <ul>
+          <li>uploads videos that the owner has approved, with their title, description, tags and thumbnail;</li>
+          <li>reads the channel’s name, avatar and subscriber count to confirm which channel is connected;</li>
+          <li>reads the status and statistics of the videos the app uploaded, and their YouTube Analytics reports, so the owner can see how they perform.</li>
+        </ul>
+        <p>It does not read comments, messages or other channels, and it does not use YouTube data for advertising. The details, including how to revoke access, are in the <a href="privacy/">privacy policy</a>. By using YouTube features you also agree to the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a>.</p>
+        <p class="note">Luxury Vault is a private production tool used by its owner for their own channel. It is not currently offered for public download or sign-up.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site">
+    <div class="wrap">
+      <span>© 2026 {{OPERATOR_NAME}} · Luxury Vault</span>
+      <span><a href="privacy/">Privacy policy</a> · <a href="mailto:{{CONTACT_EMAIL}}">{{CONTACT_EMAIL}}</a></span>
+    </div>
+  </footer>
+</body>
+</html>
