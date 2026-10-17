@@ -18,6 +18,7 @@ export default function DiscoverPage() {
   const [sort, setSort] = useState<'score' | 'fresh' | 'evergreen'>('score');
   const [adding, setAdding] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
+  const [batch, setBatch] = useState(false);
   const discovering = jobs.data?.find(j => j.kind === 'discover' && (j.status === 'running' || j.status === 'queued'));
 
   const list = useMemo(() => {
@@ -39,12 +40,14 @@ export default function DiscoverPage() {
   return (
     <Page title="Discover" subtitle="Find, score and choose the strongest stories for the channel."
       actions={<>
+        <Button icon={<Layers className="w-3.5 h-3.5" />} onClick={() => setBatch(true)}>Plan batch of 5</Button>
         <Button icon={<Plus className="w-3.5 h-3.5" />} onClick={() => setAdding(true)}>Add idea</Button>
         <ActionButton variant="primary" disabled={!!discovering} icon={discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Compass className="w-3.5 h-3.5" />} action={() => api('/api/discover', { body: {} })} success="Scanning news for your topics…" onDone={jobs.reload}>
           {discovering ? `Scanning ${discovering.progress}%` : 'Find new stories'}
         </ActionButton>
       </>}>
       <AddIdea open={adding} onClose={() => setAdding(false)} onDone={() => { setAdding(false); ideas.reload(); }} />
+      <BatchPlanner open={batch} onClose={() => setBatch(false)} onDone={() => { setBatch(false); ideas.reload(); }} />
       <div className="grid grid-cols-12 gap-4">
         <div className="col-span-9 space-y-3">
           <div className="card p-3 space-y-3">
@@ -150,6 +153,34 @@ function AddIdea({ open, onClose, onDone }: { open: boolean; onClose: () => void
           <Field label="Series (optional)"><input className="input" value={f.series} onChange={e => setF({ ...f, series: e.target.value })} placeholder="e.g. Icons of Horology" /></Field>
         </div>
         <Notice tone="info">Research will pull Wikipedia and news coverage for this subject and extract checkable claims before any script is written.</Notice>
+      </div>
+    </Modal>
+  );
+}
+
+function BatchPlanner({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
+  const [plan, setPlan] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [useYoutube, setUseYoutube] = useState(false);
+  const toast = useToast();
+  const make = async () => { setBusy(true); try { setPlan(await api('/api/batch/plan', { body: { count: 5, useYoutube } })); } catch (e: any) { toast(e.message, 'error'); } setBusy(false); };
+  const start = async () => {
+    try { const r = await api<any>('/api/batch/start', { body: { batchId: plan.at, concepts: plan.concepts.map((c: any) => ({ storyId: c.storyId, hookStyle: c.hookStyle })) } }); toast(`Production started for ${r.started.length} concept(s)`, 'success'); setPlan(null); onDone(); }
+    catch (e: any) { toast(e.message, 'error'); }
+  };
+  return (
+    <Modal open={open} onClose={onClose} title="Plan a batch of 5 distinct concepts" width={720}>
+      <div className="space-y-3">
+        <p className="text-[12.5px] text-ink-3">Picks five ideas that differ from each other and from your recent videos, spreads categories, and gives each a different hook style. Measured data (your channel stats, comparable YouTube Shorts) is labelled separately from estimates. No ranking can guarantee views.</p>
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={useYoutube} onChange={e => setUseYoutube(e.target.checked)} />Check YouTube demand for each concept (≈101 quota units each, reference only)</label>
+        <Button variant="primary" onClick={make} disabled={busy} icon={busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}>{plan ? 'Re-plan' : 'Plan batch'}</Button>
+        {plan && (plan.concepts.length ? <div className="space-y-2">{plan.concepts.map((c: any, k: number) => (
+          <div key={c.storyId} className="card p-3">
+            <div className="flex items-center gap-2"><span className="text-gold tabular">{k + 1}</span><span className="text-[13px] flex-1 truncate">{c.title}</span><Badge tone="silver">{c.category}</Badge><Badge tone="gold">{c.hookStyle} hook</Badge></div>
+            <ul className="mt-1.5 space-y-0.5">{c.why.map((w: string) => <li key={w} className={cn('text-[11.5px]', w.startsWith('Measured') ? 'text-ok' : 'text-ink-3')}>• {w}</li>)}</ul>
+          </div>))}
+          <div className="flex items-center gap-2"><span className="text-[11.5px] text-ink-3 flex-1">{plan.note}</span><Button variant="primary" icon={<Play className="w-3 h-3" />} onClick={start}>Produce all {plan.concepts.length}</Button></div>
+        </div> : <Notice tone="info">Not enough distinct ideas in the inbox ({plan.basis.ideasConsidered} considered). Run “Find new stories” first.</Notice>)}
       </div>
     </Modal>
   );

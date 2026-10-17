@@ -38,8 +38,9 @@ export const DEFAULT_SETTINGS = {
   // Publication is a dry run until the owner explicitly authorizes live uploads.
   publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null, maxUploadsPerDay: 3 },
   qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4 },
-  // Music bed: 'auto' uses a cleared library track tagged "music" (none → narration only); level is the bed before ducking.
-  editor: { music: 'auto' as 'auto' | 'manual' | 'off', musicDb: -20 },
+  // Music bed: 'auto' uses a cleared library track tagged "music" (none → narration only).
+  // musicLufs = bed loudness before ducking (≈12 LU under the -14 LUFS voice in pauses); the bed ducks further under speech.
+  editor: { music: 'auto' as 'auto' | 'manual' | 'off', musicLufs: -26 },
 };
 export type Settings = typeof DEFAULT_SETTINGS;
 
@@ -83,8 +84,8 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   delete pb.confirm; delete pb.confirmPublic;
   const ed = cur.editor;
   if (!['auto', 'manual', 'off'].includes(ed.music)) throw new Error('editor.music must be auto, manual or off');
-  ed.musicDb = Number(ed.musicDb);
-  if (!Number.isFinite(ed.musicDb) || ed.musicDb < -40 || ed.musicDb > -6) throw new Error('musicDb must be between -40 and -6');
+  ed.musicLufs = Number(ed.musicLufs);
+  if (!Number.isFinite(ed.musicLufs) || ed.musicLufs < -45 || ed.musicLufs > -18) throw new Error('musicLufs must be between -45 and -18');
   kv.set('settings', cur);
   events.log('info', 'settings', `Settings updated: ${Object.keys(patch).join(', ')}`, undefined, patch.runner ? { runner: patch.runner } : undefined);
   return getSettings();

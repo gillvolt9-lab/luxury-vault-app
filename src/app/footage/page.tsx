@@ -1,9 +1,9 @@
 'use client';
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Check, ExternalLink, ScanSearch, ShieldAlert, ShieldCheck, Film, ImageIcon, MonitorPlay as Youtube } from 'lucide-react';
+import { Check, ExternalLink, ScanSearch, ShieldAlert, ShieldCheck, Film, ImageIcon, MonitorPlay as Youtube, RefreshCw } from 'lucide-react';
 import { api, useStoryParam } from '@/lib/api';
-import { Page, Card, Badge, Async, Empty, Notice, Thumb, useToast, Segmented } from '@/components/ui';
+import { Page, Card, Badge, Async, Empty, Notice, Thumb, useToast, Segmented, ActionButton } from '@/components/ui';
 import StoryRail from '@/components/StoryRail';
 import { useStory, StageControl, NoStory, currentScript } from '@/components/story';
 import { cn } from '@/lib/utils';
@@ -50,18 +50,19 @@ function Footage({ story, reload }: { story: any; reload: () => void }) {
         </Card>
         <Card title="Sources">
           <div className="space-y-1.5 text-[12px]">
-            {['library', 'wikimedia', 'pexels', 'youtube'].map(k => <div key={k} className="flex items-center justify-between"><span className="flex items-center gap-1.5 capitalize text-ink-2">{SRC_ICON[k]}{k === 'youtube' ? 'YouTube (reference only)' : k}</span><span className="tabular text-ink-3">{bySource[k] || 0}</span></div>)}
+            {['library', 'wikimedia', 'pexels', 'youtube'].map(k => <div key={k} className="flex items-center justify-between"><span className="flex items-center gap-1.5 capitalize text-ink-2">{SRC_ICON[k]}{k === 'youtube' ? 'YouTube (reference only)' : k}</span><span className="tabular text-ink-3">{k === 'youtube' ? fx?.references?.length || 0 : bySource[k] || 0}</span></div>)}
           </div>
           {fx?.unavailable?.length > 0 && <div className="mt-3 space-y-1">{fx.unavailable.map((u: string) => <div key={u} className="text-[11.5px] text-warn">Unavailable: {u}</div>)}<Link href="/settings" className="text-[11.5px] text-gold">Add API keys in Settings →</Link></div>}
           <div className="mt-3"><StageControl story={story} stage="footage" reload={reload} label={fx ? 'Search again' : 'Search footage'} /></div>
         </Card>
       </div>
+      {fx?.scenePlan && <ScenePlan plan={fx.scenePlan} />}
       {fx && <div className="flex justify-end"><Segmented value={filter} onChange={setFilter} options={[{ id: 'cleared', label: 'Usable' }, { id: 'rejected', label: `Rejected (${fx.candidates.filter((c: any) => c.rejected).length})` }, { id: 'all', label: 'All' }]} /></div>}
       {fx && sc.sections.map((sec: any, i: number) => {
         const cands = fx.candidates.filter((c: any) => c.section === i && (filter === 'all' || (filter === 'rejected' ? c.rejected : c.rights === 'cleared' && !c.rejected)));
         return (
           <Card key={i} title={<span id={`scene-${i}`}>Scene {i + 1} · {sec.heading}</span>} subtitle={<>Query: <span className="text-ink-2">{sec.query || sec.heading}</span></>}
-            actions={fx.selection[i] ? <button className="text-[11.5px] text-ink-3 hover:text-bad" onClick={() => select(i, null)}>Use brand background</button> : <Badge tone="bad">No footage</Badge>}>
+            actions={<span className="flex items-center gap-3"><ActionButton size="sm" variant="ghost" icon={<RefreshCw className="w-3 h-3" />} action={() => api(`/api/stories/${story.id}/footage/rescan`, { body: { section: i } })} success="Re-searching this scene only — narration and other scenes are kept" onDone={reload}>Re-search scene</ActionButton>{fx.selection[i] ? <button className="text-[11.5px] text-ink-3 hover:text-bad" onClick={() => select(i, null)}>Use title card</button> : <Badge tone="bad">No footage</Badge>}</span>}>
             {cands.length ? <div className="grid grid-cols-5 gap-3">{cands.map((c: any) => {
               const on = fx.selection[i] === c.id;
               return (
@@ -84,6 +85,25 @@ function Footage({ story, reload }: { story: any; reload: () => void }) {
             })}</div> : <Empty icon={<ScanSearch className="w-4 h-4" />} title="No candidates">{filter === 'cleared' ? 'No rights-cleared footage found for this scene.' : 'Nothing found.'}</Empty>}
           </Card>);
       })}
+      {fx && <Card title={<span className="flex items-center gap-2"><Youtube className="w-4 h-4 text-ink-3" />YouTube references</span>} subtitle="Comparable videos for research only — never downloaded, never used in renders">
+        {fx.references?.length ? <div className="space-y-1">{fx.references.map((r: any) => (
+          <div key={r.url} className="flex items-center gap-2 text-[12px] py-1 border-b border-line last:border-0"><a href={r.url} target="_blank" rel="noreferrer" className="flex-1 truncate text-ink-2 hover:text-gold">{r.title}</a><span className="text-ink-3 truncate max-w-48">{r.channel}</span>{r.views != null && <span className="tabular text-ink-3 w-24 text-right">{r.views.toLocaleString()} views</span>}</div>))}</div>
+          : <div className="text-[12px] text-ink-3">No references (YouTube key missing, daily search budget used, or no results).</div>}
+      </Card>}
     </div>
+  );
+}
+
+function ScenePlan({ plan }: { plan: any[] }) {
+  return (
+    <Card title="Scene plan" subtitle="Each narration section mapped to its visual requirement, timing, best licensed options and confidence">
+      <div className="space-y-2">{plan.map(p => (
+        <div key={p.section} className="grid grid-cols-[120px_1fr_260px] gap-3 py-2 border-b border-line last:border-0 text-[12px]">
+          <div><div className="text-ink font-medium">Scene {p.section + 1}</div><div className="text-ink-3 tabular">{p.start != null ? `${p.start.toFixed(1)}–${p.end.toFixed(1)}s` : 'timing after narration'}</div><div className="text-[10.5px] text-ink-3">{p.timing}</div></div>
+          <div className="min-w-0"><div className="text-ink-2 line-clamp-2">{p.narration}</div><div className="text-[11px] text-ink-3 mt-0.5">Needs: {p.requirement || p.query}</div>
+            {p.warnings.map((w: string) => <div key={w} className="text-[11px] text-warn">{w}</div>)}</div>
+          <div className="min-w-0">{p.selected ? <><div className="truncate text-ink-2">{p.selected.title}</div><div className="flex gap-1 mt-1 flex-wrap"><Badge tone={p.selected.subject === 'exact' ? 'gold' : 'silver'}>{p.selected.subject}</Badge><Badge tone={p.selected.confidence >= 0.7 ? 'ok' : 'warn'}>{Math.round(p.selected.confidence * 100)}% confidence</Badge><Badge tone="muted">{p.selected.license}</Badge></div><div className="text-[10.5px] text-ink-3 mt-0.5 truncate">{p.selected.author} · {p.options.length} licensed option(s)</div></> : <Badge tone="warn">{p.fallback}</Badge>}</div>
+        </div>))}</div>
+    </Card>
   );
 }

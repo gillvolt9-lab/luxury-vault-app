@@ -12,7 +12,7 @@ const RIGHTS: Record<string, { tone: any; icon: any }> = { cleared: { tone: 'ok'
 export default function AssetsPage() {
   const q = useApi<any[]>('/api/assets', 15000);
   const stories = useApi<any[]>('/api/stories');
-  const [tab, setTab] = useState<'library' | 'ledger'>('library');
+  const [tab, setTab] = useState<'library' | 'ledger' | 'music'>('library');
   const [type, setType] = useState<'all' | 'video' | 'image' | 'audio'>('all');
   const [term, setTerm] = useState('');
   const [sel, setSel] = useState<string | null>(null);
@@ -39,8 +39,8 @@ export default function AssetsPage() {
   return (
     <Page title="Asset Library" subtitle="Owned and licensed media, deduplicated by content hash, with a rights ledger and usage history."
       actions={<><input ref={input} type="file" multiple accept="video/*,image/*,audio/*" className="hidden" onChange={e => upload(e.target.files)} /><Button variant="primary" icon={uploading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />} disabled={!!uploading} onClick={() => input.current?.click()}>{uploading ? `Importing ${uploading}` : 'Import media'}</Button></>}>
-      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'library', label: 'Library', count: q.data?.length }, { id: 'ledger', label: 'Rights ledger' }]} />
-      {tab === 'library' ? (
+      <Tabs value={tab} onChange={setTab} tabs={[{ id: 'library', label: 'Library', count: q.data?.length }, { id: 'ledger', label: 'Rights ledger' }, { id: 'music', label: 'Find music' }]} />
+      {tab === 'music' ? <MusicFinder onImported={q.reload} /> : tab === 'library' ? (
         <div className="grid grid-cols-[1fr_320px] gap-4 items-start">
           <div className="space-y-3" onDragOver={e => { e.preventDefault(); setDrag(true); }} onDragLeave={() => setDrag(false)} onDrop={e => { e.preventDefault(); setDrag(false); upload(e.dataTransfer.files); }}>
             <div className="card p-3 flex gap-2">
@@ -99,6 +99,7 @@ function AssetDetail({ a, titleOf, onDone, onDelete }: { a: any; titleOf: (id: s
       <Field label="Tags" hint="Used to match footage to script scenes"><ChipEditor values={f.tags} onChange={tags => setF({ ...f, tags })} placeholder="Add tag" /></Field>
       <div className="grid grid-cols-2 gap-2"><Field label="License"><input className="input" value={f.license} onChange={e => setF({ ...f, license: e.target.value })} /></Field><Field label="Attribution"><input className="input" value={f.attribution} onChange={e => setF({ ...f, attribution: e.target.value })} /></Field></div>
       <Field label="Rights status"><Segmented value={f.rights} onChange={rights => setF({ ...f, rights })} options={[{ id: 'cleared', label: 'Cleared' }, { id: 'unverified', label: 'Unverified' }, { id: 'blocked', label: 'Blocked' }]} /></Field>
+      {a.acquisition && <div className="text-[11px] text-ink-3 space-y-0.5"><div className="label mb-1">Acquisition</div><div>{a.acquisition.method} · retrieved {fmt.ago(a.acquisition.retrievedAt)}</div>{a.acquisition.terms?.map((t: string) => <div key={t}>• {t}</div>)}</div>}
       <div><div className="label mb-1">Usage history</div>{a.usage?.length ? a.usage.map((u: string) => <Link key={u} href={`/story?story=${u}`} className="block text-[12px] text-ink-2 hover:text-gold truncate">{titleOf(u)}</Link>) : <div className="text-[12px] text-ink-3">Not used yet</div>}</div>
       <div className="flex gap-2 pt-2 border-t border-line">
         <ActionButton size="sm" variant="danger" icon={<Trash2 className="w-3 h-3" />} action={() => api(`/api/assets/${a.id}`, { method: 'DELETE' })} success="Removed from library" onDone={onDelete}>Remove</ActionButton>
@@ -106,5 +107,23 @@ function AssetDetail({ a, titleOf, onDone, onDelete }: { a: any; titleOf: (id: s
         <ActionButton size="sm" variant="primary" disabled={!dirty} action={() => api(`/api/assets/${a.id}`, { method: 'PATCH', body: f })} success="Asset updated" onDone={onDone}>Save</ActionButton>
       </div>
     </div>
+  );
+}
+
+function MusicFinder({ onImported }: { onImported: () => void }) {
+  const [q, setQ] = useState('cinematic ambient music');
+  const [term, setTerm] = useState(q);
+  const res = useApi<any[]>(`/api/music/search?q=${encodeURIComponent(term)}`);
+  return (
+    <Card title="Licensed music from Wikimedia Commons" subtitle="Only Creative Commons BY / BY-SA / CC0 and public-domain tracks can be imported; the license is re-verified on Commons before download. Attribution is added to video descriptions automatically.">
+      <form className="flex gap-2 mb-3" onSubmit={e => { e.preventDefault(); setTerm(q); }}><input className="input flex-1" value={q} onChange={e => setQ(e.target.value)} aria-label="Search music" /><Button type="submit">Search</Button></form>
+      <Async q={res} rows={4} empty={d => !d.length && <Empty title="No tracks found">Try “cinematic”, “ambient”, “piano” or “orchestral”.</Empty>}>
+        {d => <div className="space-y-1">{d.map((t: any) => (
+          <div key={t.id} className="grid grid-cols-[1fr_auto] gap-3 items-center py-2 border-b border-line last:border-0">
+            <div className="min-w-0"><div className="text-[12.5px] truncate">{t.title}</div><div className="text-[11px] text-ink-3 truncate">{t.author} · {t.license} · {fmt.dur(t.duration)} · {fmt.bytes(t.bytes)}</div><audio src={t.downloadUrl} controls preload="none" className="h-7 mt-1 w-full max-w-md" /></div>
+            {t.rights === 'cleared' ? <ActionButton size="sm" variant="primary" action={() => api('/api/music/import', { body: { file: t.file } })} success="Imported to the library (tagged music)" onDone={onImported}>Import</ActionButton> : <Badge tone="bad">{t.license}</Badge>}
+          </div>))}</div>}
+      </Async>
+    </Card>
   );
 }

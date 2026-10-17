@@ -103,7 +103,7 @@ export async function commonsSearch(query: string, limit = 8, kind: 'bitmap' | '
     const file = p.title.replace(/^File:/, '');
     // Stills: the original (sharp enough to crop a 1080×1920 frame from a landscape photo) unless over 15 MB, then the 1920px rendition.
     // Video/audio always need the original file (the thumb is a JPEG poster).
-    return { id: `cm-${p.pageid}`, file, title: file.replace(/\.\w+$/, '').replace(/[_-]+/g, ' '), description: strip(md.ImageDescription?.value).slice(0, 300), thumb: (ii.thumburl || ii.url).split('?')[0], downloadUrl: (kind === 'bitmap' && (ii.size > 15e6 || !/jpe?g|png/.test(ii.mime)) ? ii.thumburl || ii.url : ii.url).split('?')[0], width: ii.width, height: ii.height, mime: ii.mime, duration: ii.duration, bytes: ii.size, license: strip(md.LicenseShortName?.value) || 'unknown', author: strip(md.Artist?.value) || 'unknown', pageUrl: ii.descriptionurl, credit: strip(md.Credit?.value) } as CommonsItem;
+    return { id: `cm-${p.pageid}`, file, title: file.replace(/\.\w+$/, '').replace(/\((cc[- ]?by[^)]*|filmmusic|no copyright music)\)/gi, '').replace(/[_]+|\s-\s|-/g, ' ').replace(/\s+/g, ' ').trim(), description: strip(md.ImageDescription?.value).slice(0, 300), thumb: (ii.thumburl || ii.url).split('?')[0], downloadUrl: (kind === 'bitmap' && (ii.size > 15e6 || !/jpe?g|png/.test(ii.mime)) ? ii.thumburl || ii.url : ii.url).split('?')[0], width: ii.width, height: ii.height, mime: ii.mime, duration: ii.duration, bytes: ii.size, license: strip(md.LicenseShortName?.value) || 'unknown', author: strip(md.Artist?.value) || 'unknown', pageUrl: ii.descriptionurl, credit: strip(md.Credit?.value) } as CommonsItem;
   }).filter(Boolean) as CommonsItem[];
 }
 

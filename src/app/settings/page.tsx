@@ -32,6 +32,12 @@ export default function SettingsPage() {
               <Field label="Vision model"><select className="input" value={st.qc.visionModel} onChange={e => save('qc', { visionModel: e.target.value })}>{[...new Set([st.qc.visionModel, ...(diag.data?.llm.models || [])])].map((m: string) => <option key={m}>{m}</option>)}</select></Field>
             </div>
           </Card>
+          <Card title="Editing & music" subtitle="Applies to new renders">
+            <div className="space-y-3">
+              <Field label="Music bed" hint="Automatic uses a rights-cleared library track tagged “music”; with none imported, videos are narration-only."><Segmented value={st.editor.music} onChange={v => save('editor', { music: v })} options={[{ id: 'auto', label: 'Automatic' }, { id: 'manual', label: 'Per video only' }, { id: 'off', label: 'Off' }]} /></Field>
+              <Field label="Music level" hint="Bed loudness before ducking; the narration is mastered to -14 LUFS"><select className="input" value={st.editor.musicLufs} onChange={e => save('editor', { musicLufs: +e.target.value })}>{[-20, -22, -24, -26, -28, -30, -34, -38].map(v => <option key={v} value={v}>{v} LUFS{v === -26 ? ' (default)' : v >= -22 ? ' (prominent)' : v <= -34 ? ' (subtle)' : ''}</option>)}</select></Field>
+            </div>
+          </Card>
           <Card title="Notifications" subtitle="Native macOS notifications">
             <div className="space-y-3">
               {[['native', 'Enable notifications'], ['onFailure', 'Failures and blocked videos'], ['onApproval', 'Video ready for approval'], ['onPublish', 'Uploaded / published']].map(([k, l]) => (

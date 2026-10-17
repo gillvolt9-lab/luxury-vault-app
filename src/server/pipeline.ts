@@ -504,9 +504,14 @@ export async function render(story: Doc, report: Report) {
   const narIdx = idx++;
   let audioMap = `${narIdx}:a`;
   const music = pickMusic(story);
+  let musicGain = 0;
   if (music) {
+    // Level the bed by measurement (tracks vary by 15+ LU), cached on the asset.
+    const ml = music.lufs ?? (await loudness(abs(music.file))).integratedLufs;
+    if (music.lufs == null && Number.isFinite(ml)) docs.put('asset', { id: music.id, lufs: ml });
+    musicGain = +(s.editor.musicLufs - (Number.isFinite(ml) ? ml : -16)).toFixed(1);
     inputs.push('-stream_loop', '-1', '-i', abs(music.file));
-    filters.push(duckFilter(`${narIdx}:a`, `${idx++}:a`, nar.duration, s.editor.musicDb));
+    filters.push(duckFilter(`${narIdx}:a`, `${idx++}:a`, nar.duration, musicGain));
     audioMap = '[aout]';
     docs.put('asset', { id: music.id, usage: [...new Set([...(music.usage || []), story.id])] });
   }
@@ -523,7 +528,7 @@ export async function render(story: Doc, report: Report) {
   const integrity = { durationOk: Math.abs(p.duration - nar.duration) < 1, hasVideo: !!p.video, hasAudio: !!p.audio, resolutionOk: p.video?.width === W && p.video?.height === H };
   if (!integrity.hasVideo || !integrity.hasAudio) throw new Error('Output integrity check failed: missing stream');
   const transitions = [...new Set(shots.slice(0, -1).map(x => x.transition))];
-  const musicInfo = music ? { assetId: music.id, title: music.title, license: music.license, author: music.attribution, sourceUrl: music.sourceUrl, levelDb: s.editor.musicDb, ducking: 'sidechain compressor keyed by narration' } : null;
+  const musicInfo = music ? { assetId: music.id, title: music.title, license: music.license, author: music.attribution, sourceUrl: music.sourceUrl, bedLufs: s.editor.musicLufs, gainDb: musicGain, ducking: 'sidechain compressor keyed by narration' } : null;
   docs.put('story', { id: story.id, renders: [{ version, at: new Date().toISOString(), file: mediaUrl(out), profile: prof.name, width: W, height: H, duration: +p.duration.toFixed(2), size: p.size, encodeSec: Math.round((Date.now() - t0) / 1000), captionMode, captionBoxes: captionBoxes.map((b, k) => ({ cue: k, x: b.x, y: b.y, w: b.w, h: b.h, fontSize: b.fontSize })), syncMethod, transitions: N > 1 ? transitions.join(', ') : 'none', shotCount: N, avgShot: +(nar.duration / N).toFixed(2), callouts: callouts.length, music: musicInfo, assetErrors, scenes, integrity, scriptVersion: sc.version, narrationVersion: nar.version }] });
   events.log(assetErrors.length ? 'warn' : 'success', 'render', `Rendered v${version} (${(p.size / 1e6).toFixed(1)} MB, ${p.duration.toFixed(1)}s, ${N} shots, ${transitions.length} transition styles, captions ${captionMode}${music ? ', music ducked' : ''}${assetErrors.length ? `, ${assetErrors.length} asset(s) failed` : ''})`, story.id);
 }

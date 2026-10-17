@@ -70,7 +70,7 @@ export async function keepRanges(input: string, out: string, ranges: { start: nu
 /** Narration + music bed. The bed sits `volumeDb` under full scale and is side-chain ducked whenever the narrator speaks. */
 export function duckFilter(narIn: string, musIn: string, duration: number, volumeDb = -20) {
   return `[${narIn}]asplit=2[nar][key];[${musIn}]aresample=48000,aformat=channel_layouts=stereo,volume=${volumeDb}dB,afade=t=in:d=1.2,afade=t=out:st=${Math.max(0, duration - 2).toFixed(2)}:d=2[mus];` +
-    `[mus][key]sidechaincompress=threshold=0.015:ratio=10:attack=12:release=380[duck];[nar][duck]amix=inputs=2:duration=first:normalize=0[aout]`;
+    `[mus][key]sidechaincompress=threshold=0.03:ratio=4:attack=15:release=350[duck];[nar][duck]amix=inputs=2:duration=first:normalize=0[aout]`;
 }
 
 export function voices(): { name: string; locale: string }[] {

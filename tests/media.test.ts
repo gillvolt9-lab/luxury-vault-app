@@ -72,7 +72,7 @@ test('footage: owned clips matched as exact subject; nothing irrelevant selected
   assert.ok(f.candidates.filter((c: any) => c.selected === undefined && c.subject === 'none').every((c: any) => c.rejected), 'non-subject candidates are rejected');
 });
 
-test('render: genuine playable H.264/AAC 1080x1920 artifact with crossfades and burned captions', async () => {
+test('render: genuine playable H.264/AAC 1080x1920 artifact, shot-level cuts with varied transitions and burned captions', async () => {
   await render(docs.get('story', storyId)!, noop);
   const s = docs.get('story', storyId)!;
   const r = s.renders[0];
@@ -80,7 +80,9 @@ test('render: genuine playable H.264/AAC 1080x1920 artifact with crossfades and 
   assert.equal(p.video!.codec, 'h264'); assert.equal(p.audio!.codec, 'aac');
   assert.equal(p.video!.width, 1080); assert.equal(p.video!.height, 1920);
   assert.ok(Math.abs(p.duration - s.narrations[0].duration) < 0.5, `duration ${p.duration} vs ${s.narrations[0].duration}`);
-  assert.match(r.transitions, /crossfade/);
+  assert.ok(r.shotCount >= s.scripts[0].sections.length, `${r.shotCount} shots`);
+  assert.ok(r.avgShot <= 4.5, `average shot ${r.avgShot}s`);
+  assert.ok(r.transitions.split(', ').length >= 2, `transitions ${r.transitions}`);
   assert.equal(r.captionMode, 'burned-in');
   assert.match(r.syncMethod, /segment timestamps/);
   assert.ok(r.captionBoxes.length === s.narrations[0].cues.length, 'caption geometry recorded');
