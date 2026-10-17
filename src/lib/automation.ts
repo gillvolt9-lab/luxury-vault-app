@@ -1,6 +1,7 @@
 import { db } from '@/lib/db';
 import { isEmergencyStopActive } from '@/lib/db/automation';
 import { scheduler } from '@/lib/scheduler';
+import { qualityAssessor } from '@/lib/qc';
 
 export type PipelineStage = 'discovery' | 'research' | 'scripting' | 'footage_sourcing' | 'producing' | 'qc' | 'ready' | 'published';
 
@@ -49,11 +50,11 @@ export class AutonomousCoordinator {
         }
         break;
       case 'qc':
-        const passed = Math.random() > 0.2;
-        if (passed) {
+        const qcResult = await qualityAssessor.evaluate(story.id, story.renderId || 'render-123');
+        if (qcResult.verdict === 'PASS' || qcResult.verdict === 'PASS_WARNING') {
           await this.transition(story, 'ready');
         } else {
-          console.log(`[Coordinator] Story ${story.id} failed QC. Sending back to scripting.`);
+          console.log(`[Coordinator] Story ${story.id} blocked by QC (${qcResult.verdict}). Sending back to scripting.`);
           await this.transition(story, 'scripting');
         }
         break;

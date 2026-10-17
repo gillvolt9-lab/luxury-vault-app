@@ -1,4 +1,4 @@
-import { authManager } from './youtube-auth';
+import { YouTubeAuthManager } from './youtube-auth';
 import { db } from '@/lib/db';
 import fs from 'fs/promises';
 import path from 'path';
@@ -18,7 +18,7 @@ export class PublishingManager {
     console.log(`[Publishing] Initiating upload for ${request.title}...`);
     
     try {
-      const auth = await authManager.getAuth();
+      const auth = await YouTubeAuthManager.getAuth();
       if (!auth) {
         console.warn('[Publishing] No auth found. Entering DRY RUN mode.');
         return this.dryRunPublish(request);
@@ -30,10 +30,11 @@ export class PublishingManager {
       // 1. Upload video to YouTube via multipart upload
       const uploadResult = await this.executeRealUpload(videoPath, request);
       
-      if (uploadResult.success) {
+      if (uploadResult.success && 'url' in uploadResult) {
         return { success: true, url: uploadResult.url, status: 'published' };
       } else {
-        throw new Error(uploadResult.error);
+        const error = 'url' in uploadResult ? 'Unknown upload error' : (uploadResult as any).error || 'Upload failed';
+        throw new Error(error);
       }
     } catch (e: any) {
       console.error(`[Publishing] Upload failed: ${e.message}`);

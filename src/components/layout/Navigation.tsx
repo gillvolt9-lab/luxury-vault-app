@@ -2,29 +2,50 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Search, Film, CheckCircle, Calendar, Settings, Activity, Zap } from 'lucide-react';
+import {
+  LayoutDashboard, Search, FileText, Microscope, PenTool,
+  Video, Database, Clapperboard, Mic2, Cpu,
+  CheckCircle, Image as ImageIcon, Calendar,
+  Archive, BarChart3, Server
+} from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 const NAV_ITEMS = [
-  { name: 'Command Center', href: '/', icon: LayoutDashboard },
+  { name: 'Dashboard', href: '/', icon: LayoutDashboard },
+  { name: 'Automated Runner', href: '/automation', icon: Cpu },
   { name: 'Discover', href: '/discover', icon: Search },
-  { name: 'Create', href: '/create', icon: Film },
-  { name: 'Production', href: '/production', icon: Activity },
-  { name: 'QC', href: '/qc', icon: CheckCircle },
-  { name: 'Calendar', href: '/calendar', icon: Calendar },
-  { name: 'Automation', href: '/automation', icon: Zap },
-  { name: 'Settings', href: '/settings', icon: Settings },
+  { name: 'Research', href: '/research', icon: Microscope },
+  { name: 'Script Studio', href: '/create', icon: PenTool },
+  { name: 'Footage Intelligence', href: '/production/footage', icon: Video },
+  { name: 'Asset Library', href: '/assets', icon: Database },
+  { name: 'Video Editor', href: '/editor', icon: Clapperboard },
+  { name: 'Voice & Captions', href: '/voice', icon: Mic2 },
+  { name: 'Render Queue', href: '/production', icon: Cpu },
+  { name: 'Quality Control', href: '/qc', icon: CheckCircle },
+  { name: 'Thumbnails & Metadata', href: '/publishing', icon: ImageIcon },
+  { name: 'Publishing Calendar', href: '/calendar', icon: Calendar },
+  { name: 'Published Videos', href: '/published', icon: Archive },
+  { name: 'Analytics & Growth', href: '/analytics', icon: BarChart3 },
+  { name: 'Cloud & Workers', href: '/workers', icon: Server },
 ];
 
 export default function Navigation() {
   const pathname = usePathname();
 
   return (
-    <nav className="w-64 h-screen bg-vault-black border-r border-vault-gray fixed left-0 top-0 flex flex-col">
-      <div className="p-6 mb-4">
-        <h1 className="text-xl font-serif font-bold gold-gradient tracking-tighter">
-          LUXURY VAULT
-        </h1>
+    <nav className="w-64 h-screen bg-vault-black border-r border-vault-gold/20 fixed left-0 top-0 flex flex-col z-50 shadow-2xl">
+      <div className="p-8 mb-6">
+        <div className="flex flex-col items-center gap-2">
+          <h1 className="text-2xl font-serif font-bold gold-gradient tracking-tighter text-center">
+            LUXURY VAULT
+          </h1>
+          <div className="flex items-center gap-1">
+            <div className="w-1 h-1 rounded-full bg-vault-gold" />
+            <div className="w-1 h-1 rounded-full bg-vault-silver" />
+            <div className="w-1 h-1 rounded-full bg-vault-gold" />
+          </div>
+        </div>
+        <div className="mt-4 h-px w-full bg-gradient-to-r from-transparent via-vault-gold/30 to-transparent" />
       </div>
       
       <div className="flex-1 px-3 space-y-1">

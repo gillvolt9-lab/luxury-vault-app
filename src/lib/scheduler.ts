@@ -6,7 +6,7 @@ export class LuxuryScheduler {
   async checkAndPublish() {
     console.log('[Scheduler] Checking for videos ready for publication...');
     const stories = await db.getStories();
-    const readyStories = stories.filter(s => s.status === 'ready');
+    const readyStories = stories.filter((s: any) => s.status === 'ready');
 
     for (const story of readyStories) {
       // In a real app, we check the 'scheduledAt' timestamp

@@ -1,11 +1,13 @@
 @import "tailwindcss";
 
 @theme {
-  --color-vault-black: #050505;
-  --color-vault-dark: #0f0f0f;
+  --color-vault-black: #030303;
+  --color-vault-dark: #0a0a0a;
   --color-vault-gray: #1a1a1a;
   --color-vault-gold: #D4AF37;
   --color-vault-gold-light: #F9E4B7;
+  --color-vault-silver: #C0C0C0;
+  --color-vault-silver-light: #E8E8E8;
   --color-vault-white: #F5F5F5;
 }
 
@@ -18,14 +20,63 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
 }
 
 .premium-border {
-  @apply border border-vault-gray hover:border-vault-gold/30 transition-colors;
+  @apply border border-vault-gray hover:border-vault-gold/30 transition-all duration-500;
+  box-shadow: 0 0 15px rgba(0, 0, 0, 0.8), inset 0 0 10px rgba(212, 175, 55, 0.03);
 }
 
 .gold-gradient {
   @apply bg-gradient-to-r from-vault-gold via-vault-gold-light to-vault-gold;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
+}
+
+.silver-gradient {
+  @apply bg-gradient-to-r from-vault-silver via-vault-silver-light to-vault-silver;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.vault-glass {
+  @apply bg-vault-dark/60 backdrop-blur-2xl border border-vault-gold/10;
+  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.8);
+}
+
+.vault-card {
+  @apply bg-gradient-to-br from-[#0f0f0f] to-vault-black border border-vault-gray;
+  transition: all 0.4s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.vault-card:hover {
+  @apply border-vault-gold/40;
+  box-shadow: 0 0 30px rgba(212, 175, 55, 0.08);
+  transform: translateY(-4px);
+}
+
+.vault-input {
+  @apply bg-vault-black border border-vault-gray text-vault-white focus:border-vault-gold/50 transition-all outline-none;
+}
+
+.status-pill {
+  @apply px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-tighter border;
+}
+
+::-webkit-scrollbar {
+  width: 4px;
+}
+
+::-webkit-scrollbar-track {
+  @apply bg-vault-black;
+}
+
+::-webkit-scrollbar-thumb {
+  @apply bg-vault-gray rounded-full;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-vault-gold;
 }

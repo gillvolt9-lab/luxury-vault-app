@@ -65,7 +65,7 @@ export class QualityAssessor {
       // For this V1, we send a request to the LLM to review the script vs the intended assets
       
       const stories = await db.getStories();
-      const story = stories.find(s => s.id === storyId);
+      const story = stories.find((s: any) => s.id === storyId);
 
       const response = await this.openai.chat.completions.create({
         model: 'gpt-4o',
@@ -105,15 +105,15 @@ export class QualityAssessor {
     const techChecks = await this.runTechnicalChecks(renderId);
     const aiReview = await this.runAIReview(storyId, renderId);
 
-    const allChecks = [
+    const allChecks: QCCheck[] = [
       ...techChecks,
       {
         id: 'ai-1',
-        category: 'Visual',
+        category: 'Visual' as any,
         label: 'Subject Relevance',
         status: aiReview.status as any,
         finding: aiReview.finding,
-        severity: aiReview.severity,
+        severity: aiReview.severity as any,
         timestamp: Date.now(),
       }
     ];

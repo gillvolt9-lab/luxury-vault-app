@@ -15,10 +15,12 @@
       "id": "test-job-456",
       "storyId": "test-story-123",
       "stage": "rendering",
-      "status": "queued",
+      "status": "processing",
       "progress": 0,
       "createdAt": "2026-10-16T22:55:53.790Z",
-      "updatedAt": "2026-10-16T22:55:53.790Z"
+      "updatedAt": "2026-10-16T22:55:53.790Z",
+      "startedAt": "2026-10-16T23:14:12.414Z",
+      "workerId": "MAC-STUDIO-01"
     }
   ],
   "assets": []
