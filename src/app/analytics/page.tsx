@@ -10,6 +10,7 @@ export default function AnalyticsPage() {
     <Page title="Analytics & Growth" subtitle="Production health from your own pipeline, and audience performance from YouTube once videos are synced.">
       <Async q={q} rows={8}>{d => (
         <div className="space-y-4">
+          <Notice tone="info">Sources: views, likes and comments from the YouTube Data API; watch time, retention and subscriber change from the YouTube Analytics API. Impressions and click-through rate are not exposed by these APIs and are shown in YouTube Studio only. “n/a” means the metric was not returned — never zero.</Notice>
           {d.note && <Notice tone="info" action={!d.youtube.connected && <Link href="/workers" className="text-gold text-[12px]">Connect YouTube →</Link>}>{d.note}</Notice>}
           <div className="grid grid-cols-5 gap-3">
             <Stat label="Stories" value={d.production.stories} sub={`${d.production.inProduction} in production`} />
@@ -37,10 +38,10 @@ export default function AnalyticsPage() {
             <Compare title="Thumbnail style" rows={d.byThumb} />
           </div>
           <Card title="Video history" pad={false}>
-            {d.videos.length ? <table className="w-full text-[12.5px]"><thead><tr className="text-left text-ink-3 border-y border-line"><th className="font-medium px-4 py-2">Video</th><th className="font-medium">Views</th><th className="font-medium">Likes</th><th className="font-medium">Avg viewed</th><th className="font-medium">Subs gained</th><th className="font-medium pr-4">Trend</th></tr></thead>
+            {d.videos.length ? <table className="w-full text-[12.5px]"><thead><tr className="text-left text-ink-3 border-y border-line"><th className="font-medium px-4 py-2">Video</th><th className="font-medium">Views</th><th className="font-medium">Likes</th><th className="font-medium">Watch min</th><th className="font-medium">Avg viewed</th><th className="font-medium">Subs ±</th><th className="font-medium pr-4">Trend</th></tr></thead>
               <tbody>{d.videos.map((v: any) => (
                 <tr key={v.id} className="border-b border-line last:border-0"><td className="px-4 py-2"><Link href={`/story?story=${v.id}`} className="flex items-center gap-2.5 hover:text-gold"><Thumb src={v.thumbnail} className="w-16" /><div className="min-w-0"><div className="truncate max-w-[320px]">{v.title}</div><Badge tone="silver">{v.category}</Badge></div></Link></td>
-                  <td className="tabular">{fmt.num(v.views)}</td><td className="tabular">{fmt.num(v.likes)}</td><td className="tabular">{v.avgViewPercentage != null ? `${v.avgViewPercentage.toFixed(0)}%` : '—'}</td><td className="tabular">{v.subscribersGained ?? '—'}</td>
+                  <td className="tabular">{fmt.num(v.views)}</td><td className="tabular">{fmt.num(v.likes)}</td><td className="tabular">{v.watchMinutes != null ? fmt.num(Math.round(v.watchMinutes)) : <span className="text-ink-3">n/a</span>}</td><td className="tabular">{v.avgViewPercentage != null ? `${v.avgViewPercentage.toFixed(0)}%` : <span className="text-ink-3">n/a</span>}</td><td className="tabular">{v.subscribersGained != null ? `+${v.subscribersGained} / −${v.subscribersLost ?? 0}` : <span className="text-ink-3">n/a</span>}</td>
                   <td className="pr-4"><Spark points={v.history.map((h: any) => h.views)} /></td></tr>))}</tbody></table>
               : <Empty icon={<TrendingUp className="w-4 h-4" />} title="No synced videos">Publish and sync from Published Videos to build history.</Empty>}
           </Card>

@@ -33,7 +33,7 @@ export async function llm(prompt: string, opts: { json?: boolean; system?: strin
   }
   const res = await fetch(`${s.llm.ollamaUrl}/api/chat`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: s.llm.model, messages, stream: false, think: false, ...(opts.json ? { format: 'json' } : {}), options: { temperature: opts.temperature ?? 0.7, num_ctx: 16384 } }),
+    body: JSON.stringify({ model: s.llm.model, messages, stream: false, think: false, ...(opts.json ? { format: 'json' } : {}), keep_alive: '10m', options: { temperature: opts.temperature ?? 0.7, num_ctx: 16384 } }),
     signal: AbortSignal.timeout(600_000),
   }).catch(e => { throw new Error(`Ollama unreachable at ${s.llm.ollamaUrl} (${e.message}). Start Ollama or switch provider in Settings.`); });
   if (!res.ok) throw new Error(`Ollama ${res.status}: ${(await res.text()).slice(0, 200)}`);

@@ -86,7 +86,7 @@ export async function commonsSearch(query: string, limit = 8): Promise<CommonsIt
     const ii = p.imageinfo?.[0]; if (!ii) return null;
     const md = ii.extmetadata || {};
     const file = p.title.replace(/^File:/, '');
-    return { id: `cm-${p.pageid}`, file, title: file.replace(/\.\w+$/, '').replace(/[_-]+/g, ' '), description: strip(md.ImageDescription?.value).slice(0, 300), thumb: ii.thumburl || ii.url, downloadUrl: ii.thumburl || ii.url, width: ii.width, height: ii.height, mime: ii.mime, license: strip(md.LicenseShortName?.value) || 'unknown', author: strip(md.Artist?.value) || 'unknown', pageUrl: ii.descriptionurl, credit: strip(md.Credit?.value) } as CommonsItem;
+    return { id: `cm-${p.pageid}`, file, title: file.replace(/\.\w+$/, '').replace(/[_-]+/g, ' '), description: strip(md.ImageDescription?.value).slice(0, 300), thumb: (ii.thumburl || ii.url).split('?')[0], downloadUrl: (ii.thumburl || ii.url).split('?')[0], width: ii.width, height: ii.height, mime: ii.mime, license: strip(md.LicenseShortName?.value) || 'unknown', author: strip(md.Artist?.value) || 'unknown', pageUrl: ii.descriptionurl, credit: strip(md.Credit?.value) } as CommonsItem;
   }).filter(Boolean) as CommonsItem[];
 }
 

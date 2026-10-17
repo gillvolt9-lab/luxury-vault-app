@@ -7,7 +7,7 @@ import StoryRail from '@/components/StoryRail';
 import { useStory, StageControl, NoStory } from '@/components/story';
 import { cn } from '@/lib/utils';
 
-const ICON = { pass: <CheckCircle2 className="w-4 h-4 text-ok" />, warn: <AlertTriangle className="w-4 h-4 text-warn" />, fail: <XCircle className="w-4 h-4 text-bad" /> } as Record<string, any>;
+const ICON = { pass: <CheckCircle2 className="w-4 h-4 text-ok" />, warn: <AlertTriangle className="w-4 h-4 text-warn" />, fail: <XCircle className="w-4 h-4 text-bad" />, skipped: <span className="w-4 h-4 grid place-items-center text-ink-3 text-[11px]">–</span> } as Record<string, any>;
 
 export default function QCPage() {
   const [id, setId] = useStoryParam('qc');

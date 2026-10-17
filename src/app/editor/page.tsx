@@ -94,7 +94,7 @@ function Editor({ story, reload }: { story: any; reload: () => void }) {
         </div>
       </div>
 
-      <Card title="Timeline" actions={<>{dirty && <span className="text-[11.5px] text-warn mr-2">Unsaved timeline</span>}<Button size="sm" variant="ghost" disabled={!dirty} onClick={() => save(false)}>Save</Button><Button size="sm" variant="primary" disabled={!dirty || !!story.publication || !nar} onClick={() => save(true)}>Save & re-render</Button></>}>
+      <Card title="Timeline" actions={<>{dirty && <span className="text-[11.5px] text-warn mr-2">Unsaved timeline</span>}<Button size="sm" variant="ghost" disabled={!dirty} onClick={() => save(false)}>Save</Button><Button size="sm" variant="primary" disabled={!dirty || !!story.publication?.videoId || !nar} onClick={() => save(true)}>Save & re-render</Button></>}>
         <div className="space-y-2">
           <Track label="Video" icon={<Film className="w-3.5 h-3.5" />}>
             {order.map((i, pos) => { const c = fx?.candidates.find((x: any) => x.id === fx.selection[i]); return (

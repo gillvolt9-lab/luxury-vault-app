@@ -25,10 +25,14 @@ export default function FootagePage() {
 
 function Footage({ story, reload }: { story: any; reload: () => void }) {
   const sc = currentScript(story), fx = story.footage;
-  const [filter, setFilter] = useState<'all' | 'cleared'>('cleared');
+  const [filter, setFilter] = useState<'all' | 'cleared' | 'rejected'>('cleared');
   const toast = useToast();
   const bySource = useMemo(() => { const m: Record<string, number> = {}; (fx?.candidates || []).forEach((c: any) => { m[c.source] = (m[c.source] || 0) + 1; }); return m; }, [fx]);
   if (!sc) return <Card><Empty title="No script yet">Footage is searched per script section.</Empty></Card>;
+  const mark = async (candidateId: string, body: any) => {
+    try { await api(`/api/stories/${story.id}/footage/candidate`, { body: { candidateId, ...body } }); toast(body.reject ? 'Rejected — will not be used' : body.clipStart !== undefined ? 'Clip start saved' : 'Restored', 'success'); reload(); }
+    catch (e: any) { toast(e.message, 'error'); }
+  };
   const select = async (section: number, candidateId: string | null) => {
     try { await api(`/api/stories/${story.id}/footage/select`, { body: { section, candidateId } }); toast('Selection saved — render invalidated', 'success'); reload(); }
     catch (e: any) { toast(e.message, 'error'); }
@@ -52,9 +56,9 @@ function Footage({ story, reload }: { story: any; reload: () => void }) {
           <div className="mt-3"><StageControl story={story} stage="footage" reload={reload} label={fx ? 'Search again' : 'Search footage'} /></div>
         </Card>
       </div>
-      {fx && <div className="flex justify-end"><Segmented value={filter} onChange={setFilter} options={[{ id: 'cleared', label: 'Rights-cleared only' }, { id: 'all', label: 'All candidates' }]} /></div>}
+      {fx && <div className="flex justify-end"><Segmented value={filter} onChange={setFilter} options={[{ id: 'cleared', label: 'Usable' }, { id: 'rejected', label: `Rejected (${fx.candidates.filter((c: any) => c.rejected).length})` }, { id: 'all', label: 'All' }]} /></div>}
       {fx && sc.sections.map((sec: any, i: number) => {
-        const cands = fx.candidates.filter((c: any) => c.section === i && (filter === 'all' || c.rights === 'cleared'));
+        const cands = fx.candidates.filter((c: any) => c.section === i && (filter === 'all' || (filter === 'rejected' ? c.rejected : c.rights === 'cleared' && !c.rejected)));
         return (
           <Card key={i} title={<span id={`scene-${i}`}>Scene {i + 1} · {sec.heading}</span>} subtitle={<>Query: <span className="text-ink-2">{sec.query || sec.heading}</span></>}
             actions={fx.selection[i] ? <button className="text-[11.5px] text-ink-3 hover:text-bad" onClick={() => select(i, null)}>Use brand background</button> : <Badge tone="bad">No footage</Badge>}>
@@ -66,12 +70,15 @@ function Footage({ story, reload }: { story: any; reload: () => void }) {
                   <div className="text-[11.5px] mt-1.5 line-clamp-2 min-h-8">{c.title}</div>
                   <div className="flex items-center gap-1 mt-1 flex-wrap">
                     <Badge tone="silver">{SRC_ICON[c.source]}{c.source}</Badge>
-                    <Badge tone={c.relevance >= 0.6 ? 'ok' : 'warn'}>{Math.round(c.relevance * 100)}%</Badge>
+                    <Badge tone={c.relevance >= 0.6 ? 'ok' : 'warn'}>{Math.round(c.relevance * 100)}%</Badge>{c.subject && c.subject !== 'none' && <Badge tone={c.subject === 'exact' ? 'gold' : 'silver'}>{c.subject}</Badge>}
                   </div>
                   <div className={cn('flex items-center gap-1 text-[10.5px] mt-1', c.rights === 'cleared' ? 'text-ok' : 'text-bad')}>{c.rights === 'cleared' ? <ShieldCheck className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}<span className="truncate">{c.license || c.rights}</span></div>
+                  {c.rejected && <div className="text-[10.5px] text-bad mt-1 line-clamp-2" title={c.rejectReason}>{c.rejectReason}</div>}
+                  {c.kind === 'video' && !c.rejected && <label className="flex items-center gap-1 text-[10.5px] text-ink-3 mt-1">Start at<input type="number" min={0} step={0.5} defaultValue={c.clipStart || 0} onBlur={e => +e.target.value !== (c.clipStart || 0) && mark(c.id, { clipStart: +e.target.value })} className="input h-5 w-14 px-1 text-[10.5px]" />s{c.duration ? ` / ${Math.round(c.duration)}s` : ''}</label>}
+                  {c.preview && <a href={c.preview} target="_blank" rel="noreferrer" className="text-[10.5px] text-ink-3 hover:text-gold">Preview clip</a>}
                   <div className="flex items-center justify-between mt-1.5">
                     {c.pageUrl ? <a href={c.pageUrl} target="_blank" rel="noreferrer" className="text-[11px] text-ink-3 hover:text-gold flex items-center gap-1"><ExternalLink className="w-3 h-3" />Source</a> : <span />}
-                    {c.rights === 'cleared' && !on && <button onClick={() => select(i, c.id)} className="text-[11.5px] text-gold hover:text-gold-2">Use</button>}
+                    <span className="flex gap-2">{c.rejected ? <button onClick={() => mark(c.id, { reject: false })} className="text-[11.5px] text-ink-3 hover:text-ink">Restore</button> : <button onClick={() => mark(c.id, { reject: true, reason: 'Rejected by editor' })} className="text-[11.5px] text-ink-3 hover:text-bad">Reject</button>}{c.rights === 'cleared' && !c.rejected && !on && <button onClick={() => select(i, c.id)} className="text-[11.5px] text-gold hover:text-gold-2">Use</button>}</span>
                   </div>
                 </div>);
             })}</div> : <Empty icon={<ScanSearch className="w-4 h-4" />} title="No candidates">{filter === 'cleared' ? 'No rights-cleared footage found for this scene.' : 'Nothing found.'}</Empty>}

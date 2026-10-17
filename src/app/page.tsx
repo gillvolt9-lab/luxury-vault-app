@@ -36,7 +36,7 @@ export default function Dashboard() {
                 <Link key={s.id} href={`/story?story=${s.id}`} className="flex items-center gap-3 p-1.5 -mx-1.5 rounded-lg hover:bg-surface-3">
                   <Thumb src={s.thumbnail} className="w-[84px]" />
                   <div className="flex-1 min-w-0"><div className="text-[12.5px] truncate">{s.title}</div><div className="text-[11.5px] text-ink-3 mt-0.5">YouTube · {fmt.dt(s.slot)}</div></div>
-                  <StatusBadge status={s.status} /><ChevronRight className="w-4 h-4 text-ink-3" />
+                  <StatusBadge status={s.status} phase={s.phase} /><ChevronRight className="w-4 h-4 text-ink-3" />
                 </Link>))}</div>
                 : <Empty title="Nothing scheduled">Resume the runner to fill upcoming slots from the idea inbox.</Empty>}
             </Card>

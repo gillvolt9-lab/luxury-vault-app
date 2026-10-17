@@ -54,7 +54,7 @@ function Workers() {
           </div>
         </Card>
         <Card title="Cloud coordinator">
-          <Notice tone="warn">No cloud coordinator is deployed. The scheduler currently runs inside this Mac app, so it pauses while the app is closed. A separately hosted coordinator with a shared database is Phase 2.</Notice>
+          <Notice tone="warn">No cloud coordinator is deployed. The scheduler runs inside this Mac app and pauses while it is closed. A deployable coordinator image (deploy/Dockerfile) and the worker protocol exist; deployment needs a hosting account.</Notice>
           <div className="mt-3 space-y-2">
             <div className="text-[12px] text-ink-2">Remote worker token {d.tokenConfigured ? <Badge tone="ok">configured</Badge> : <Badge tone="muted">not set</Badge>}</div>
             <ActionButton size="sm" icon={<KeyRound className="w-3 h-3" />} action={async () => setToken((await api('/api/workers/token', { body: {} })).token)} success="New token generated — shown once">{d.tokenConfigured ? 'Rotate token' : 'Generate token'}</ActionButton>
@@ -75,12 +75,12 @@ function Integrations() {
   return (
     <div className="grid grid-cols-2 gap-4 items-start">
       <Card title={<span className="flex items-center gap-2"><Youtube className="w-4 h-4 text-bad" />YouTube channel</span>}>
-        <Async q={yt}>{y => y.connected ? (
+        <Async q={yt}>{y => y.connected ? (<>{y.needsReauth && <div className="mb-3"><Notice tone="bad">Authorization expired or was revoked ({y.reauthReason}). Publishing is blocked until you reconnect.</Notice></div>}
           <div className="space-y-3">
             <div className="flex items-center gap-3">{y.channel?.thumbnail && <img src={y.channel.thumbnail} alt="" className="w-10 h-10 rounded-full" />}<div><div className="font-medium">{y.channel?.title || 'Connected channel'}</div><div className="text-[11.5px] text-ink-3">{y.channel?.subscribers != null ? `${fmt.num(y.channel.subscribers)} subscribers` : ''}</div></div><Badge tone="ok" className="ml-auto">Connected</Badge></div>
             <p className="text-[11.5px] text-ink-3">Scopes: upload, read-only, analytics read-only. The refresh token is stored in the macOS Keychain.</p>
-            <ActionButton size="sm" variant="danger" action={() => api('/api/youtube/disconnect', { body: {} })} success="Disconnected" onDone={yt.reload}>Disconnect</ActionButton>
-          </div>
+            <div className="flex gap-2">{y.needsReauth && <ActionButton size="sm" variant="primary" action={async () => { const { url } = await api('/api/youtube/connect'); await api('/api/open', { body: { url } }); }} success="Finish sign-in in your browser">Reconnect</ActionButton>}<ActionButton size="sm" variant="danger" action={() => api('/api/youtube/disconnect', { body: {} })} success="Disconnected" onDone={yt.reload}>Disconnect</ActionButton></div>
+          </div></>
         ) : (
           <div className="space-y-3">
             <p className="text-[12.5px] text-ink-2">Create an OAuth client of type <b>Desktop app</b> in Google Cloud Console with the YouTube Data API v3 and YouTube Analytics API enabled.</p>
@@ -124,8 +124,8 @@ function Diagnostics() {
       <Card title={<span className="flex items-center gap-2"><Database className="w-4 h-4 text-gold" />Data & backup</span>}>
         <KV k="Data folder" v={d.storage.dataDir} mono /><KV k="Database size" v={fmt.bytes(d.storage.dbBytes)} />
         <div className="flex gap-2 mt-3"><ActionButton size="sm" variant="primary" action={() => api('/api/backup', { body: {} })} success="Backup created" onDone={backups.reload}>Back up now</ActionButton><a href={`${API_BASE}/api/events/export?format=csv`} download><Button size="sm" icon={<Download className="w-3 h-3" />}>Audit CSV</Button></a></div>
-        <div className="mt-3 space-y-1 max-h-40 overflow-auto">{(backups.data || []).map(b => <div key={b.file} className="flex justify-between text-[11.5px]"><span className="font-mono truncate">{b.file}</span><span className="text-ink-3 shrink-0 ml-2">{fmt.bytes(b.bytes)}</span></div>)}</div>
-        <p className="text-[11px] text-ink-3 mt-2">Restore: quit the app, replace vault.db in the data folder with a backup file, relaunch.</p>
+        <div className="mt-3 space-y-1 max-h-40 overflow-auto">{(backups.data || []).map(b => <div key={b.file} className="flex items-center gap-2 text-[11.5px]"><span className="font-mono truncate flex-1">{b.file}</span><span className="text-ink-3 shrink-0">{fmt.bytes(b.bytes)}</span><ActionButton size="sm" variant="ghost" action={() => api('/api/backups/restore', { body: { file: b.file } })} success="Restore scheduled — quit and reopen Luxury Vault to apply it">Restore</ActionButton></div>)}</div>
+        <p className="text-[11px] text-ink-3 mt-2">Restores apply on the next launch; the current database is saved as a pre-restore backup first.</p>
       </Card>
       <Card title="Recent errors">
         {d.recentErrors.length ? <div className="space-y-2 max-h-80 overflow-auto">{d.recentErrors.map((e: any) => <div key={e.id} className="text-[11.5px]"><div className="text-ink-2">{e.message}</div><div className="text-ink-3">{e.scope} · {fmt.ago(e.at)}</div></div>)}</div> : <Empty title="No errors" />}

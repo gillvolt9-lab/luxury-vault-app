@@ -178,7 +178,7 @@ const EDITABLE = ['title', 'angle', 'notes', 'pinned', 'series', 'category', 'sc
 app.patch('/api/stories/:id', h(req => {
   const st = story(P(req, 'id'));
   const patch = Object.fromEntries(Object.entries(req.body).filter(([k]) => EDITABLE.includes(k)));
-  if (st.publication && ['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) throw new Error('Already published');
+  if (st.publication?.videoId && ['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) throw new Error('Already published');
   const out = docs.put('story', { id: st.id, ...patch });
   if (['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) { events.log('info', 'editor', `Timeline edited (${Object.keys(patch).join(', ')}) — render invalidated`, st.id); return invalidateFrom(out, 'render'); }
   return out;
@@ -220,12 +220,13 @@ app.post('/api/stories/:id/action', h(async req => {
     }
     case 'rerun': {
       if (!STAGES.includes(stage) || stage === 'publish') throw new Error('Invalid stage');
-      if (st.publication) throw new Error('Already published');
+      if (st.publication?.videoId) throw new Error('Already published');
       if (stage === 'script' && feedback && st.scripts?.length) docs.put('story', { id: st.id, scripts: st.scripts.map((x: any) => x.version === st.scriptVersion ? { ...x, feedback } : x) });
       invalidateFrom(docs.get('story', st.id)!, stage === 'script' ? 'voice' : stage);
       const j = jobs.enqueue(st.id, stage, { maxAttempts: getSettings().runner.maxAttempts });
       if (!j) throw new Error(`A ${stage} job is already queued or running`);
-      docs.put('story', { id: st.id, status: 'in_production', blockedReason: null });
+      // A dry run is superseded by any change; real uploads are locked above.
+      docs.put('story', { id: st.id, status: 'in_production', blockedReason: null, ...(st.publication?.status === 'dry_run' ? { publication: null } : {}) });
       log(`Re-run ${stage} requested`); break;
     }
     case 'schedule': {
@@ -234,7 +235,7 @@ app.post('/api/stories/:id/action', h(async req => {
       const iso = slot ? new Date(slot).toISOString() : null;
       const clash = iso && docs.list('story').find(x => x.id !== st.id && x.slot === iso && !['archived', 'published'].includes(x.status));
       if (clash) throw Object.assign(new Error(`Slot conflict with “${clash.title}”`), { status: 409 });
-      if (st.publication) throw new Error('Already uploaded; reschedule on YouTube');
+      if (st.publication?.videoId) throw new Error('Already uploaded; reschedule on YouTube');
       docs.put('story', { id: st.id, slot: iso }); log(iso ? `Scheduled for ${iso}` : 'Unscheduled'); break;
     }
     case 'publish_now': {
@@ -303,7 +304,7 @@ app.post('/api/stories/:id/footage/candidate', h(req => {
 app.post('/api/stories/:id/package', h(req => {
   const st = story(P(req, 'id'));
   if (!st.package) throw new Error('No package yet');
-  if (st.publication) throw new Error('Already uploaded; edit metadata on YouTube');
+  if (st.publication?.videoId) throw new Error('Already uploaded; edit metadata on YouTube');
   const { title, description, thumbnail, hashtags } = req.body;
   if (title !== undefined && (title.length < 5 || title.length > 100)) throw new Error('Title must be 5–100 characters');
   if (thumbnail && !st.package.thumbnails.some((t: any) => t.file === thumbnail)) throw new Error('Unknown thumbnail');

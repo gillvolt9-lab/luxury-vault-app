@@ -50,7 +50,7 @@ export function StageControl({ story, stage, label, reload, requires }: { story:
       {live && <Notice tone="info">{STAGE_LABEL[stage]} {j.status}{j.status === 'running' ? ` — ${j.detail || ''} ${j.progress}%` : j.not_before ? ` (retry after backoff: ${j.error})` : ''}</Notice>}
       {!live && j?.status === 'failed' && <Notice tone="bad">Last {STAGE_LABEL[stage].toLowerCase()} run failed after {j.attempts} attempt(s): {j.error}</Notice>}
       {!live && (requires ? <Notice tone="warn">{requires}</Notice> :
-        <ActionButton size="sm" variant={stageDone(story, stage) ? 'secondary' : 'primary'} disabled={!!story.publication}
+        <ActionButton size="sm" variant={stageDone(story, stage) ? 'secondary' : 'primary'} disabled={!!story.publication?.videoId}
           action={() => api(`/api/stories/${story.id}/action`, { body: { action: 'rerun', stage } })} success={`${STAGE_LABEL[stage]} queued`} onDone={reload}>
           {label || (stageDone(story, stage) ? `Re-run ${STAGE_LABEL[stage].toLowerCase()}` : `Run ${STAGE_LABEL[stage].toLowerCase()}`)}
         </ActionButton>)}

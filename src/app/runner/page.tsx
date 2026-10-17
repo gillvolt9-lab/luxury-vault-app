@@ -122,7 +122,7 @@ export default function RunnerPage() {
               {d.slots.length ? <div className="space-y-1.5 max-h-[420px] overflow-auto -mr-2 pr-2">{d.slots.map((s: any) => (
                 <div key={s.at} className={cn('flex items-center gap-3 p-2 rounded-lg border', s.story ? 'border-line-2 bg-surface-2' : 'border-dashed border-line-2')}>
                   <div className="w-[68px] text-center shrink-0 whitespace-nowrap"><div className="text-[10.5px] text-ink-3 uppercase">{new Date(s.at).toLocaleDateString(undefined, { weekday: 'short', timeZone: d.settings.timezone })}</div><div className="tabular text-[13px]">{fmt.time(s.at, d.settings.timezone)}</div></div>
-                  {s.story ? <Link href={`/story?story=${s.story.id}`} className="flex-1 min-w-0"><div className="text-[12px] truncate">{s.story.title}</div><div className="flex items-center gap-1.5 mt-0.5"><StatusBadge status={s.story.status} />{s.story.status === 'in_production' && <span className="text-[11px] text-ink-3">{STAGE_LABEL[s.story.stage]}</span>}</div></Link>
+                  {s.story ? <Link href={`/story?story=${s.story.id}`} className="flex-1 min-w-0"><div className="text-[12px] truncate">{s.story.title}</div><div className="flex items-center gap-1.5 mt-0.5"><StatusBadge status={s.story.status} phase={s.story.phase} />{s.story.status === 'in_production' && <span className="text-[11px] text-ink-3">{STAGE_LABEL[s.story.stage]}</span>}</div></Link>
                     : <div className="flex-1 text-[11.5px] text-ink-3">{Date.parse(s.productionStartsAt) < Date.now() ? 'Open — production window started' : `Production starts ${fmt.until(s.productionStartsAt)}`}</div>}
                 </div>))}</div>
                 : <Empty icon={<CalendarClock className="w-4 h-4" />} title="No slots">Choose days and time slots, and make sure the weekly cap is above zero.</Empty>}
@@ -142,7 +142,7 @@ export default function RunnerPage() {
                         {running && <div className="mt-1.5 flex items-center gap-2"><Progress value={running.job.progress} className="flex-1" /><span className="text-[11px] text-ink-3 tabular w-8">{running.job.progress}%</span></div>}
                       </td>
                       <td className="py-2.5 text-ink-2 whitespace-nowrap">{s.slot ? <><div>{fmt.dt(s.slot, d.settings.timezone)}</div><div className={cn('text-[11px]', Date.parse(s.slot) - Date.now() < 36e5 * d.settings.prepHours && s.status === 'in_production' ? 'text-warn' : 'text-ink-3')}>{fmt.until(s.slot)}</div></> : <span className="text-ink-3">Unscheduled</span>}</td>
-                      <td className="py-2.5 pr-3"><StatusBadge status={s.status} /><div className={cn('text-[11.5px] mt-1 line-clamp-2 max-w-[340px]', s.status === 'blocked' ? 'text-bad' : 'text-ink-3')}>{s.reason}</div></td>
+                      <td className="py-2.5 pr-3"><StatusBadge status={s.status} phase={s.phase} /><div className={cn('text-[11.5px] mt-1 line-clamp-2 max-w-[340px]', s.status === 'blocked' ? 'text-bad' : 'text-ink-3')}>{s.reason}</div></td>
                       <td className="py-2.5 pr-4 text-right">
                         {s.status === 'blocked' && <ActionButton size="sm" action={() => api(`/api/stories/${s.id}/action`, { body: { action: 'unblock' } })} success="Unblocked — retrying" onDone={q.reload}>Retry</ActionButton>}
                         {s.status === 'awaiting_approval' && <Link href={`/qc?story=${s.id}`}><Button size="sm" variant="primary">Review</Button></Link>}

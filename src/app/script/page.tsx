@@ -104,8 +104,8 @@ function Editor({ story, reload }: { story: any; reload: () => void }) {
           <span className="text-[11.5px] text-ink-3">Version {story.scriptVersion} · saved {fmt.ago(cur.at)}{dirty && <span className="text-warn"> · unsaved changes (⌘S)</span>}</span>
           <div className="flex-1" />
           <Button variant="ghost" disabled={!dirty} onClick={() => setDraft(structuredClone(cur))}>Discard</Button>
-          <Button icon={<Sparkles className="w-3.5 h-3.5 text-gold" />} onClick={() => setRegen(true)} disabled={!!story.publication}>Regenerate with notes</Button>
-          <Button variant="primary" icon={<Save className="w-3.5 h-3.5" />} disabled={!dirty || !!story.publication} onClick={() => save()}>Save version</Button>
+          <Button icon={<Sparkles className="w-3.5 h-3.5 text-gold" />} onClick={() => setRegen(true)} disabled={!!story.publication?.videoId}>Regenerate with notes</Button>
+          <Button variant="primary" icon={<Save className="w-3.5 h-3.5" />} disabled={!dirty || !!story.publication?.videoId} onClick={() => save()}>Save version</Button>
         </div>
       </Card>
       <div className="space-y-4 sticky top-0">

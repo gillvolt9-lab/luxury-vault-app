@@ -26,7 +26,7 @@ function Pkg({ story, reload }: { story: any; reload: () => void }) {
   const toast = useToast();
   if (!p || !f) return <Card><Empty title="No publishing package yet">Generated after QC: five title variants, a sourced description with footage credits, hashtags and three thumbnail variants.</Empty><div className="max-w-xs mx-auto pb-4"><StageControl story={story} stage="package" reload={reload} requires={!story.renders?.length ? 'Render required' : undefined} /></div></Card>;
   const dirty = JSON.stringify(f) !== JSON.stringify({ title: p.title, description: p.description, thumbnail: p.thumbnail, hashtags: p.hashtags });
-  const locked = !!story.publication;
+  const locked = !!story.publication?.videoId;
   const save = async () => { try { await api(`/api/stories/${story.id}/package`, { body: f }); toast('Package saved', 'success'); reload(); } catch (e: any) { toast(e.message, 'error'); } };
   const thumb = p.thumbnails.find((t: any) => t.file === f.thumbnail) || p.thumbnails[0];
   return (

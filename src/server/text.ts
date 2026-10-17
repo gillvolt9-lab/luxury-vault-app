@@ -18,7 +18,24 @@ export function coverage(needle: string, hay: string) {
   return n.filter(t => H.has(t)).length / n.length;
 }
 
-export const numbersIn = (s: string) => (s.match(/\d[\d,.]*\d|\d/g) || []).map(n => n.replace(/,/g, '').replace(/\.$/, '')).filter(n => n.length > 0);
+const UNITS: Record<string, number> = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+const SCALES: Record<string, number> = { hundred: 100, thousand: 1e3, million: 1e6, billion: 1e9 };
+/** "thirty-six" → "36", "two hundred fifty" → "250", "1.5 million" stays digits. Words "one"/"a" alone are left as-is (too ambiguous). */
+export function wordsToDigits(text: string) {
+  const re = new RegExp(`\\b((?:${[...Object.keys(UNITS), ...Object.keys(SCALES)].join('|')})(?:[\\s-]+(?:and[\\s-]+)?(?:${[...Object.keys(UNITS), ...Object.keys(SCALES)].join('|')}))*)\\b`, 'gi');
+  return text.replace(re, m => {
+    const words = m.toLowerCase().split(/[\s-]+/).filter(w => w !== 'and');
+    if (words.length === 1 && (['one', 'zero'].includes(words[0]) || words[0] in SCALES)) return m; // "one", or "million" after a digit
+    let total = 0, cur = 0;
+    for (const w of words) {
+      if (w in UNITS) cur += UNITS[w];
+      else if (w === 'hundred') cur = (cur || 1) * 100;
+      else { total += (cur || 1) * SCALES[w]; cur = 0; }
+    }
+    return String(total + cur);
+  });
+}
+export const numbersIn = (s: string) => (wordsToDigits(s).match(/\d[\d,.]*\d|\d/g) || []).map(n => n.replace(/,/g, '').replace(/\.$/, '')).filter(n => n.length > 0);
 
 export const CATEGORIES: Record<string, string[]> = {
   Watches: ['watch', 'watches', 'rolex', 'patek', 'philippe', 'audemars', 'piguet', 'omega', 'richard', 'mille', 'chronograph', 'tourbillon', 'horology', 'cartier', 'vacheron'],

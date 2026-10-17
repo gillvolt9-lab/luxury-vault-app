@@ -7,6 +7,8 @@ assert.ok(jaccard('Rolex Daytona sells for record price', 'Record price for Role
 assert.ok(jaccard('Bugatti Chiron review', 'Four Seasons Maldives opens') < 0.1);
 assert.deepEqual(numbersIn('It sold for $31,190,000 in 2019 — 1.5x'), ['31190000', '2019', '1.5']);
 assert.equal(categorize('Patek Philippe Grandmaster Chime'), 'Watches');
+assert.deepEqual(numbersIn('only thirty-six units, two hundred fifty made, one owner'), ['36', '250']);
+assert.deepEqual(numbersIn('Twelve cylinders and 3 million dollars'), ['12', '3']);
 assert.equal(categorize('Ferrari unveils new hypercar'), 'Automotive');
 
 const cues = buildCaptions('one two three four five six seven eight nine ten.', 10, 5);

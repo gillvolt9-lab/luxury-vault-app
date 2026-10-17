@@ -18,7 +18,7 @@ export default function StoryPage() {
       return (
         <Page title={s.package?.title || s.title} subtitle={<span className="flex items-center gap-2"><Link href="/runner" className="text-ink-3 hover:text-gold flex items-center gap-1"><ArrowLeft className="w-3 h-3" />Runner</Link>· {s.category} · created {fmt.ago(s.createdAt)}</span>}
           actions={<>
-            <StatusBadge status={s.status} />
+            <StatusBadge status={s.status} phase={s.phase} />
             {s.status === 'idea' && <ActionButton variant="primary" action={act('start')} success="Production started" onDone={q.reload}>Start production</ActionButton>}
             {s.status === 'blocked' && <ActionButton variant="primary" action={act('unblock')} success="Retrying" onDone={q.reload}>Retry</ActionButton>}
             {s.status === 'approved' && <ActionButton variant="primary" action={act('publish_now')} success="Publish queued" onDone={q.reload}>Publish now</ActionButton>}

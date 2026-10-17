@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { KeyRound, Check } from 'lucide-react';
 import { api, useApi } from '@/lib/api';
-import { Page, Card, Button, ActionButton, Badge, Async, Field, Toggle, Segmented, ChipEditor, useToast, Notice } from '@/components/ui';
+import { Page, Card, Button, ActionButton, Badge, Async, Field, Toggle, Segmented, ChipEditor, useToast, Notice, Modal } from '@/components/ui';
 
 const KEYS = [
   { k: 'OPENAI_API_KEY', label: 'OpenAI API key', hint: 'Only needed if you switch the AI provider to OpenAI' },
@@ -25,6 +25,13 @@ export default function SettingsPage() {
             <div className="space-y-4">{KEYS.map(x => <KeyRow key={x.k} {...x} status={secrets.data?.[x.k]} onDone={() => { secrets.reload(); diag.reload(); }} />)}</div>
           </Card>
           <Brand st={st} save={save} />
+          <Publishing st={st} save={save} />
+          <Card title="Quality control" subtitle="AI checks run on real frames from the rendered file">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between"><div><div className="text-[12.5px]">Multimodal frame review</div><div className="text-[11.5px] text-ink-3">Sends frames to a local Ollama vision model. Skipped (and reported as skipped) if unavailable.</div></div><Toggle checked={st.qc.multimodal} onChange={v => save('qc', { multimodal: v })} /></div>
+              <Field label="Vision model"><select className="input" value={st.qc.visionModel} onChange={e => save('qc', { visionModel: e.target.value })}>{[...new Set([st.qc.visionModel, ...(diag.data?.llm.models || [])])].map((m: string) => <option key={m}>{m}</option>)}</select></Field>
+            </div>
+          </Card>
           <Card title="Notifications" subtitle="Native macOS notifications">
             <div className="space-y-3">
               {[['native', 'Enable notifications'], ['onFailure', 'Failures and blocked videos'], ['onApproval', 'Video ready for approval'], ['onPublish', 'Uploaded / published']].map(([k, l]) => (
@@ -78,5 +85,25 @@ function KeyRow({ k, label, hint, status, onDone }: any) {
       </div>
       <div className="text-[11px] text-ink-3 mt-1">{hint}{status?.source === 'env' && ' · set by environment variable'}</div>
     </div>
+  );
+}
+
+function Publishing({ st, save }: any) {
+  const [confirm, setConfirm] = useState(false);
+  const [phrase, setPhrase] = useState('');
+  const p = st.publishing;
+  return (
+    <Card title="Publishing" subtitle="Nothing reaches YouTube until you authorize live uploads" actions={<Badge tone={p.mode === 'live' ? 'ok' : 'rose'}>{p.mode === 'live' ? 'Live uploads' : 'Dry run'}</Badge>}>
+      <div className="space-y-4">
+        {p.mode === 'live' ? <Notice tone="warn">Live uploads authorized {p.authorizedAt ? new Date(p.authorizedAt).toLocaleString() : ''}. Approved videos upload at their slot with the privacy below.</Notice>
+          : <Notice tone="info">Dry run: at each slot the runner validates exactly what it would upload, records it, and marks the story “Dry run”. It never contacts YouTube or reports a video as published.</Notice>}
+        <Field label="Upload privacy" hint="Public videos with a future slot are uploaded private and released by YouTube at the slot."><Segmented value={p.privacy} onChange={v => save('publishing', { privacy: v })} options={[{ id: 'private', label: 'Private' }, { id: 'unlisted', label: 'Unlisted' }, { id: 'public', label: 'Public' }]} /></Field>
+        {p.mode === 'live' ? <Button variant="danger" onClick={() => save('publishing', { mode: 'dry_run' })}>Return to dry run</Button> : <Button variant="primary" onClick={() => setConfirm(true)}>Authorize live uploads…</Button>}
+      </div>
+      <Modal open={confirm} onClose={() => setConfirm(false)} title="Authorize live YouTube uploads" footer={<><Button variant="ghost" onClick={() => setConfirm(false)}>Cancel</Button><Button variant="danger" disabled={phrase !== 'AUTHORIZE LIVE UPLOADS'} onClick={async () => { await save('publishing', { mode: 'live', confirm: phrase }); setConfirm(false); setPhrase(''); }}>Authorize</Button></>}>
+        <p className="text-ink-2 mb-3">Approved videos that passed QC will be uploaded to your connected channel automatically at their slots, with privacy “{p.privacy}”. The authorization is recorded in the audit log.</p>
+        <Field label="Type AUTHORIZE LIVE UPLOADS to confirm"><input className="input font-mono" value={phrase} onChange={e => setPhrase(e.target.value)} autoFocus /></Field>
+      </Modal>
+    </Card>
   );
 }

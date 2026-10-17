@@ -70,7 +70,7 @@ export const fmt = {
 };
 
 export const STAGE_LABEL: Record<string, string> = { discover: 'Discovery', research: 'Research', script: 'Script', voice: 'Voice', footage: 'Footage', render: 'Render', qc: 'QC', package: 'Package', publish: 'Publish' };
-export const STATUS_LABEL: Record<string, string> = { idea: 'Idea', in_production: 'In production', awaiting_approval: 'Awaiting approval', approved: 'Approved', blocked: 'Blocked', published: 'Published', archived: 'Archived' };
+export const STATUS_LABEL: Record<string, string> = { idea: 'Idea', in_production: 'In production', awaiting_approval: 'Awaiting approval', approved: 'Approved', blocked: 'Blocked', published: 'Publicly published', uploaded: 'On YouTube (not public)', dry_run: 'Dry run', archived: 'Archived' };
 
 /** Selected story id, kept in the URL (?story=) and remembered per workspace. */
 export function useStoryParam(scope: string): [string | null, (id: string | null) => void] {

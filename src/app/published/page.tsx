@@ -6,7 +6,7 @@ import { api, useApi, fmt } from '@/lib/api';
 import { Page, Card, ActionButton, Badge, Async, Empty, Thumb, Segmented, Notice } from '@/components/ui';
 
 export default function PublishedPage() {
-  const q = useApi<any[]>('/api/stories?status=published', 15000);
+  const q = useApi<any[]>('/api/stories?status=published,uploaded,dry_run', 15000);
   const yt = useApi<any>('/api/youtube/status');
   const [term, setTerm] = useState('');
   const [sort, setSort] = useState<'new' | 'views' | 'retention'>('new');
@@ -31,8 +31,8 @@ export default function PublishedPage() {
               <div className="flex-1 min-w-0 flex flex-col">
                 <Link href={`/story?story=${s.id}`} className="text-[13px] hover:text-gold line-clamp-2">{s.title}</Link>
                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
-                  <Badge tone={p?.privacyStatus === 'public' ? 'ok' : 'warn'}>{p?.privacyStatus || 'unknown'}</Badge>
-                  {p?.reconciled ? <Badge tone="ok"><CheckCircle2 className="w-3 h-3" />Confirmed on YouTube</Badge> : p?.missingOnYouTube ? <Badge tone="bad"><AlertTriangle className="w-3 h-3" />Missing on YouTube</Badge> : <Badge tone="muted">Not yet reconciled</Badge>}
+                  <Badge tone={s.status === 'published' ? 'ok' : s.status === 'dry_run' ? 'rose' : 'info'}>{s.phase || s.status}</Badge>
+                  {s.status === 'dry_run' ? <Badge tone="muted">Nothing uploaded</Badge> : p?.reconciled ? <Badge tone="ok"><CheckCircle2 className="w-3 h-3" />Confirmed on YouTube</Badge> : p?.missingOnYouTube ? <Badge tone="bad"><AlertTriangle className="w-3 h-3" />Missing on YouTube</Badge> : <Badge tone="muted">Not yet reconciled</Badge>}
                   <Badge tone="silver">{s.category}</Badge>
                 </div>
                 <div className="text-[11.5px] text-ink-3 mt-1.5">{p?.publishAt && Date.parse(p.publishAt) > Date.now() ? `Goes public ${fmt.dt(p.publishAt)}` : `Published ${fmt.ago(st?.publishedAt || p?.uploadedAt)}`}</div>

@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, statSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs } from './db';
+import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError } from './db';
 import { getSettings } from './settings';
 import { llmJson } from './llm';
 import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, pexelsVideos, youtubeSearch, download } from './sources';
@@ -116,8 +116,17 @@ Use ONLY these verified facts (do not invent numbers):\n- ${facts.join('\n- ')}
 Voice: sophisticated, cinematic, precise; no hype words. Never use: ${s.brand.bannedPhrases.join('; ')}.
 Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, a question or striking statement","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"1-3 sentences","visual":"what is on screen","query":"specific footage search e.g. 'Patek Philippe 5270 dial close-up'"}],"ending":"1-2 sentences with a closing prompt"}. 3-5 sections.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`, { storyId: story.id, temperature: 0.8 });
   if (!out.hook || !Array.isArray(out.sections) || !out.sections.length) throw new Error('Model returned an incomplete script');
-  report(80, 'Analyzing structure');
-  const analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
+  report(70, 'Analyzing structure');
+  let analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
+  // Self-correction: models sometimes add figures from memory. Ask for a rewrite (max 2) naming the unverified figures.
+  for (let attempt = 1; attempt <= 2 && (analysis.unsupportedNumbers.length || analysis.banned.length); attempt++) {
+    report(70 + attempt * 5, `Removing unverified figures (${analysis.unsupportedNumbers.join(', ')})`);
+    const fixed = await llmJson<any>(`Rewrite this script JSON keeping the same structure and voice. Remove or rephrase every sentence containing these unverified figures: ${analysis.unsupportedNumbers.join(', ') || 'none'}. Remove these phrases: ${analysis.banned.join('; ') || 'none'}. Do not introduce any number that is not in this verified list:\n- ${facts.join('\n- ')}\n\nSCRIPT JSON:\n${JSON.stringify(out)}`, { storyId: story.id, temperature: 0.3 });
+    if (!fixed.hook || !Array.isArray(fixed.sections) || !fixed.sections.length) break;
+    Object.assign(out, fixed);
+    analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
+    events.log('info', 'script', `Self-correction pass ${attempt}: ${analysis.unsupportedNumbers.length ? `still unverified: ${analysis.unsupportedNumbers.join(', ')}` : 'all figures verified'}`, story.id);
+  }
   const version = (story.scripts?.length || 0) + 1;
   docs.put('story', { id: story.id, scripts: [...(story.scripts || []), { version, at: new Date().toISOString(), author: 'ai', ...out, analysis }], scriptVersion: version });
   events.log(analysis.issues.length ? 'warn' : 'success', 'script', `Script v${version}: ${analysis.words} words, ~${analysis.runtimeSec}s, ${analysis.issues.length} issue(s)`, story.id);
@@ -145,15 +154,26 @@ export async function voice(story: Doc, report: Report) {
   const version = (story.narrationsHistory?.length || 0) + (story.narrations?.length || 0) + 1;
   const file = path.join(storyDir(story.id), `narration-v${version}.m4a`);
   report(20, `Synthesizing with ${s.voice.voice}`);
-  await narrate(applyPronunciations(text, s.pronunciations), file, s.voice.voice, s.voice.rate, s.voice.targetLufs);
+  let rate = s.voice.rate;
+  await narrate(applyPronunciations(text, s.pronunciations), file, s.voice.voice, rate, s.voice.targetLufs);
+  let p = await probe(file);
+  // Shorts must stay under 60s: re-voice faster (capped at 215 wpm) instead of silently overrunning.
+  if (s.runner.format === 'shorts' && p.duration > 57.5) {
+    const faster = Math.min(215, Math.ceil(rate * p.duration / 56));
+    report(50, `Narration ${p.duration.toFixed(1)}s — re-voicing at ${faster} wpm to fit 60s`);
+    events.log('warn', 'voice', `Narration ran ${p.duration.toFixed(1)}s; re-voiced at ${faster} wpm (from ${rate}) to fit the Shorts limit`, story.id);
+    rate = faster;
+    await narrate(applyPronunciations(text, s.pronunciations), file, s.voice.voice, rate, s.voice.targetLufs);
+    p = await probe(file);
+    if (p.duration > 59.5) throw new JobError(`Script too long for a Short even at ${rate} wpm (${p.duration.toFixed(1)}s) — shorten the script`, 'quality');
+  }
   report(70, 'Measuring loudness & aligning captions');
-  const p = await probe(file);
   const lufs = await loudness(file);
   const cues = buildCaptions(text, p.duration, s.captions.wordsPerCaption);
   const srt = path.join(storyDir(story.id), `captions-v${version}.srt`);
   writeFileSync(srt, toSrt(cues));
   const wpm = Math.round(text.split(/\s+/).length / (p.duration / 60));
-  docs.put('story', { id: story.id, narrations: [{ version, scriptVersion: sc.version, at: new Date().toISOString(), voice: s.voice.voice, rate: s.voice.rate, file: mediaUrl(file), srt: mediaUrl(srt), duration: +p.duration.toFixed(2), loudness: lufs, wpm, cues, alignment: 'proportional (character-weighted)' }] });
+  docs.put('story', { id: story.id, narrations: [{ version, scriptVersion: sc.version, at: new Date().toISOString(), voice: s.voice.voice, rate, file: mediaUrl(file), srt: mediaUrl(srt), duration: +p.duration.toFixed(2), loudness: lufs, wpm, cues, alignment: 'proportional (character-weighted)' }] });
   events.log('success', 'voice', `Narration v${version}: ${p.duration.toFixed(1)}s at ${lufs.integratedLufs} LUFS, ${wpm} wpm`, story.id);
 }
 
@@ -194,7 +214,7 @@ export async function footage(story: Doc, report: Report) {
   for (const [i, sec] of sc.sections.entries()) {
     report(10 + (i / sc.sections.length) * 80, `Scene ${i + 1}: “${sec.query}”`);
     const q = sec.query || sec.heading;
-    for (const a of library) push({ id: `lib-${a.id}-${i}`, section: i, kind: a.type, source: 'library', title: a.title, text: `${a.title} ${(a.tags || []).join(' ')}`, thumb: a.thumbnail || (a.type === 'image' ? a.file : null), preview: a.type === 'video' ? a.file : null, duration: a.duration, width: a.width, height: a.height, license: a.license, author: a.attribution, rights: a.rights || rightsForLicense(a.license), assetId: a.id, ownerTagged: true });
+    for (const a of library) push({ id: `lib-${a.id}-${i}`, section: i, kind: a.type, source: 'library', title: a.title, text: `${a.title} ${(a.tags || []).join(' ')}`, thumb: a.thumbnail || (a.type === 'image' ? a.file : null), preview: a.type === 'video' ? a.file : null, duration: a.duration, width: a.width, height: a.height, license: a.license, author: a.attribution, rights: a.rights || rightsForLicense(a.license), assetId: a.id, originUrl: a.originUrl?.split('?')[0], ownerTagged: a.source === 'upload' });
     const perScene = await commonsSearch(`${entity} ${q}`.slice(0, 120), 6).catch(() => []);
     for (const c of [...commonsBySubject, ...perScene]) push({ id: `${c.id}-${i}`, section: i, kind: 'image', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, mime: c.mime, rights: rightsForLicense(c.license) });
     try {
@@ -210,8 +230,10 @@ export async function footage(story: Doc, report: Report) {
   }
 
   // Score, dedupe and reject unsuitable candidates with an explicit reason.
+  // The same picture can arrive twice (Commons search + an earlier download now in the library): key by origin.
+  const mediaKey = (c: any) => c.originUrl || c.downloadUrl?.split('?')[0] || c.assetId || c.id;
   const seen = new Set<string>();
-  const candidates = raw.filter(c => { const k = `${c.section}|${c.downloadUrl || c.assetId || c.id}`; if (seen.has(k)) return false; seen.add(k); return true; }).map(c => {
+  const candidates = raw.filter(c => { const k = `${c.section}|${mediaKey(c)}`; if (seen.has(k)) return false; seen.add(k); return true; }).map(c => {
     const sec = sc.sections[c.section];
     const m = matchSubject(entity, sec.query || sec.heading, c.text);
     let reject: string | null = prevRejected[c.id] || null;
@@ -220,6 +242,7 @@ export async function footage(story: Doc, report: Report) {
     if (!reject && m.subject === 'none' && !(c.ownerTagged && m.queryCov >= 0.5)) reject = `Does not depict ${entity} (subject match ${Math.round(m.entityCov * 100)}%)`;
     if (!reject && c.kind === 'image' && c.width && c.height && Math.max(c.width, c.height) < minEdge) reject = `Too low resolution (${c.width}×${c.height})`;
     if (!reject && /\b(logo|icon|map|diagram|chart|signature|coat of arms)\b/i.test(c.text)) reject = 'Logo/diagram, not footage of the subject';
+    if (!reject && /\b(cmc|modell|modello|maquette|miniature|scale model|model car|model kit|toy|replica|lego|die-?cast|figurine|1[:\/](8|12|18|24|32|43|64))\b/i.test(c.text)) reject = 'Scale model or replica, not the real subject';
     if (!reject && c.kind === 'video' && c.duration && c.duration < 2) reject = 'Clip shorter than 2s';
     const { text, ...rest } = c;
     return { ...rest, relevance: m.relevance, subject: m.subject, rejected: !!reject, rejectReason: reject, rejectedBy: prevRejected[c.id] ? 'user' : reject ? 'auto' : null, clipStart: c.kind === 'video' && c.duration ? +Math.min(c.duration * 0.1, 3).toFixed(1) : 0 };
@@ -231,9 +254,9 @@ export async function footage(story: Doc, report: Report) {
   const rank = (c: any) => ({ exact: 3, brand: 2, related: 1, none: 0 } as any)[c.subject] * 10 + c.relevance + (c.kind === 'video' ? 0.5 : 0);
   sc.sections.forEach((_: any, i: number) => {
     const ok = candidates.filter(c => c.section === i && !c.rejected && c.rights === 'cleared').sort((a, b) => rank(b) - rank(a));
-    const pick = ok.find(c => !used.has(c.downloadUrl || c.assetId)) || ok[0];
+    const pick = ok.find(c => !used.has(mediaKey(c))) || ok[0];
     selection[i] = pick?.id ?? null;
-    if (pick) used.add(pick.downloadUrl || pick.assetId);
+    if (pick) used.add(mediaKey(pick));
   });
   const missing = Object.entries(selection).filter(([, v]) => !v).map(([k]) => +k);
   const coverage_ = sc.sections.map((sec: any, i: number) => { const c = candidates.find(x => x.id === selection[i]); return { section: i, heading: sec.heading, candidateId: c?.id || null, subject: c?.subject || null, available: candidates.filter(x => x.section === i && !x.rejected && x.rights === 'cleared').length, rejected: candidates.filter(x => x.section === i && x.rejected).length }; });
@@ -399,6 +422,9 @@ export async function qc(story: Doc, report: Report) {
   const subjectScenes = r.scenes.filter((x: any) => x.subject === 'exact' || x.subject === 'brand');
   const subjDur = subjectScenes.reduce((acc: number, x: any) => acc + x.duration, 0) / r.scenes.reduce((acc: number, x: any) => acc + x.duration, 0);
   add('Subject', 'Subject coverage', subjDur >= 0.6 ? 'pass' : subjDur >= 0.3 ? 'warn' : 'fail', `${Math.round(subjDur * 100)}% of runtime shows footage matched to “${story.footage?.entity || story.research?.entity}” (${subjectScenes.filter((x: any) => x.subject === 'exact').length} exact, ${subjectScenes.filter((x: any) => x.subject === 'brand').length} brand-level)`, r.scenes.map((x: any) => ({ scene: x.section + 1, subject: x.subject, source: x.visual, title: x.title })), 15);
+  const distinct = new Set(r.scenes.filter((x: any) => x.title).map((x: any) => x.title)).size;
+  const usedScenes = r.scenes.filter((x: any) => x.title).length;
+  add('Visual', 'Visual variety', usedScenes > 1 && distinct < usedScenes ? 'warn' : 'pass', usedScenes ? `${distinct} distinct shot(s) across ${usedScenes} scene(s)` : 'No footage scenes', r.scenes.map((x: any) => x.title));
   // Caption timing measured from the cue list against the real file.
   const cues = nar?.cues || [];
   const short = cues.filter((c: any) => c.end - c.start < 0.6), overlap = cues.filter((c: any, k: number) => k && c.start < cues[k - 1].end - 0.01), late = cues.filter((c: any) => c.end > p.duration + 0.05);
@@ -410,7 +436,10 @@ export async function qc(story: Doc, report: Report) {
     if ('error' in v) add('Subject', 'Visual subject check (AI)', 'skipped', `Not performed: ${v.error}`);
     else {
       const bad = v.frames.filter((f: any) => !f.shows_subject);
-      add('Subject', 'Visual subject check (AI)', bad.length === 0 ? 'pass' : bad.length < v.frames.length / 2 ? 'warn' : 'fail', `${v.model} reviewed ${v.frames.length} frames: ${v.frames.length - bad.length} show the subject${bad.length ? `; not at ${bad.map((f: any) => `${f.t}s`).join(', ')}` : ''}`, v.frames, 12);
+      const replicas = v.frames.filter((f: any) => f.replica);
+      add('Subject', 'Visual subject check (AI)', bad.length === 0 ? 'pass' : bad.length < v.frames.length / 2 ? 'warn' : 'fail', `${v.model} reviewed ${v.frames.length} frames: ${v.frames.length - bad.length} show the real subject${bad.length ? `; not at ${bad.map((f: any) => `${f.t}s${f.replica ? ' (replica/model)' : ''}`).join(', ')}` : ''}`, v.frames, 12);
+      // A single-frame AI opinion is a warning for human review (observed false positives on museum photos); a majority blocks.
+      if (replicas.length) add('Subject', 'Replica / scale model', replicas.length >= v.frames.length / 2 ? 'fail' : 'warn', `Frames at ${replicas.map((f: any) => `${f.t}s`).join(', ')} appear to show a model or replica, not the real ${story.footage?.entity || 'subject'}`, replicas, 10);
       const issues = v.frames.filter((f: any) => f.quality_issues?.length);
       add('Visual', 'Visual quality (AI)', issues.length > v.frames.length / 2 ? 'warn' : 'pass', issues.length ? issues.map((f: any) => `${f.t}s: ${f.quality_issues.join(', ')}`).join('; ') : 'No visual defects reported', undefined, 6);
     }
@@ -495,11 +524,12 @@ async function visionReview(file: string, r: any, entity: string, model: string,
     const jpg = path.join(path.dirname(file), `qc-frame-${ft}.jpg`);
     await run('ffmpeg', ['-hide_banner', '-y', '-ss', String(ft), '-i', file, '-frames:v', '1', '-vf', 'scale=512:-2', jpg]);
     const img = readFileSync(jpg).toString('base64');
-    const res = await fetch(`${s.llm.ollamaUrl}/api/chat`, { method: 'POST', signal: AbortSignal.timeout(180_000), body: JSON.stringify({ model, stream: false, think: false, format: 'json', options: { temperature: 0 },
-      messages: [{ role: 'user', images: [img], content: `This is a frame from a short video about "${entity}". Ignore any caption text. Return JSON {"shows_subject": true|false (does the image actually show ${entity} or clearly the same kind of object from that brand), "description": "what is visible, max 15 words", "quality_issues": [list visible defects such as blur, black frame, watermark, low resolution; empty if none]}` }] }) });
+    // Bounded context: the model default (256k) exhausts memory on a 16 GB Mac when an image is attached.
+    const res = await fetch(`${s.llm.ollamaUrl}/api/chat`, { method: 'POST', signal: AbortSignal.timeout(300_000), body: JSON.stringify({ model, stream: false, think: false, format: 'json', keep_alive: '10m', options: { temperature: 0, num_ctx: 4096 },
+      messages: [{ role: 'user', images: [img], content: `This is a frame from a short video about "${entity}". Ignore any caption text. Return JSON {"shows_subject": true|false (does the image actually show ${entity} or clearly the same kind of object from that brand), "real_not_replica": true|false (false if it is a scale model, toy, render or replica), "description": "what is visible, max 15 words", "quality_issues": [list visible defects such as blur, black frame, watermark, low resolution; empty if none]}` }] }) });
     if (!res.ok) throw new Error(`vision request failed (${res.status})`);
     const out = JSON.parse((await res.json()).message?.content || '{}');
-    frames.push({ t: ft, frame: mediaUrl(jpg), shows_subject: !!out.shows_subject, description: String(out.description || ''), quality_issues: Array.isArray(out.quality_issues) ? out.quality_issues.slice(0, 4) : [] });
+    frames.push({ t: ft, frame: mediaUrl(jpg), shows_subject: !!out.shows_subject && out.real_not_replica !== false, replica: out.real_not_replica === false, description: String(out.description || ''), quality_issues: Array.isArray(out.quality_issues) ? out.quality_issues.slice(0, 4) : [] });
   }
   return { model, frames };
 }
