@@ -107,3 +107,10 @@ test('the service refuses to bind publicly without an admin token', async () => 
   const code = await new Promise(r => p.on('exit', r));
   assert.equal(code, 1);
 });
+
+test('OAuth callback rejects empty or unsolicited state', async () => {
+  const r = await fetch(base + '/api/youtube/callback?state=&code=attacker');
+  assert.equal(r.status, 400);
+  const r2 = await fetch(base + '/api/youtube/callback?code=attacker');
+  assert.equal(r2.status, 400);
+});

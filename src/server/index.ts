@@ -448,11 +448,14 @@ app.post('/api/worker/complete', h(req => {
 // ---------------------------------------------------------------- YouTube
 const redirectUri = (req: Request) => `http://${req.headers.host}/api/youtube/callback`;
 app.get('/api/youtube/status', h(() => youtubeStatus()));
-app.get('/api/youtube/connect', h(req => { const state = randomBytes(12).toString('hex'); kv.set('oauth_state', { state }); return { url: authUrl(redirectUri(req), state) }; }));
+app.get('/api/youtube/connect', h(req => { const state = randomBytes(12).toString('hex'); kv.set('oauth_state', { state, exp: Date.now() + 10 * 60_000 }); return { url: authUrl(redirectUri(req), state) }; }));
 app.get('/api/youtube/callback', async (req, res) => {
   try {
     if (req.query.error) throw new Error(String(req.query.error));
-    if (req.query.state !== kv.get('oauth_state', { state: '' }).state) throw new Error('OAuth state mismatch');
+    // One-time, expiring state: an empty or replayed state never matches (login-CSRF protection).
+    const saved = kv.get('oauth_state', { state: '', exp: 0 } as any);
+    kv.set('oauth_state', { state: '', exp: 0 });
+    if (!saved.state || saved.exp < Date.now() || req.query.state !== saved.state) throw new Error('OAuth state mismatch or expired — start the connection again');
     await exchangeCode(String(req.query.code), redirectUri(req));
     events.log('success', 'youtube', 'YouTube channel connected');
     res.send('<html><body style="background:#0a0a0a;color:#e9c46a;font-family:-apple-system;display:grid;place-items:center;height:100vh"><div><h2>YouTube connected.</h2><p style="color:#bbb">You can close this window and return to Luxury Vault.</p></div></body></html>');
