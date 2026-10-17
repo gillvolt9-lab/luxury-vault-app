@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs } from './db';
 import { getSettings } from './settings';
 import { llmJson } from './llm';
-import { newsSearch, fetchArticleText, wikipedia, commonsLicense, commonsFileName, pexelsVideos, youtubeSearch, download } from './sources';
+import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, pexelsVideos, youtubeSearch, download } from './sources';
 import { tokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, applyPronunciations, titleScore } from './text';
 import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run } from './media';
 
@@ -169,55 +169,78 @@ export async function registerAsset(file: string, meta: Record<string, any>) {
   return { asset: docs.put('asset', { ...meta, ...info, hash, file: mediaUrl(file), size: statSync(file).size, usage: meta.usage || [] }), duplicate: false };
 }
 
+/** Score a candidate against the story subject and scene query; returns relevance and a subject class. */
+export function matchSubject(entity: string, query: string, text: string) {
+  const entityCov = coverage(entity, text), queryCov = coverage(query, text);
+  const subject = entityCov >= 0.75 ? 'exact' : entityCov >= 0.34 ? 'brand' : queryCov >= 0.5 ? 'related' : 'none';
+  return { relevance: +(0.65 * entityCov + 0.35 * queryCov).toFixed(2), subject, entityCov: +entityCov.toFixed(2), queryCov: +queryCov.toFixed(2) };
+}
+
 export async function footage(story: Doc, report: Report) {
   const s = getSettings();
   const sc = currentScript(story);
   if (!sc) throw new Error('No script');
+  const entity = story.research?.entity || story.title;
   const orientation = s.runner.format === 'landscape' ? 'landscape' : 'portrait';
-  const library = docs.list('asset').filter(a => a.type !== 'audio' && a.source !== 'render' && a.rights !== 'blocked');
-  const candidates: any[] = [];
+  const minEdge = 900;
+  const library = docs.list('asset').filter(a => a.type !== 'audio' && a.source !== 'render');
+  const prevRejected: Record<string, string> = Object.fromEntries((story.footage?.candidates || []).filter((c: any) => c.rejected && c.rejectedBy === 'user').map((c: any) => [c.id, c.rejectReason]));
+  const raw: any[] = [];
   const unavailable: string[] = [];
+  const push = (c: any) => raw.push(c);
+
+  report(5, `Searching Wikimedia Commons for “${entity}”`);
+  const commonsBySubject = await commonsSearch(entity, 12).catch(e => { unavailable.push(`Commons error: ${e.message}`); return []; });
   for (const [i, sec] of sc.sections.entries()) {
-    report((i / sc.sections.length) * 90, `Searching footage for “${sec.query}”`);
+    report(10 + (i / sc.sections.length) * 80, `Scene ${i + 1}: “${sec.query}”`);
     const q = sec.query || sec.heading;
-    for (const a of library) {
-      const rel = coverage(q, `${a.title} ${(a.tags || []).join(' ')}`);
-      if (rel >= 0.34) candidates.push({ id: a.id, section: i, kind: a.type, source: 'library', title: a.title, thumb: a.thumbnail || (a.type === 'image' ? a.file : null), relevance: +rel.toFixed(2), rights: a.rights || (a.license ? 'cleared' : 'unverified'), license: a.license, assetId: a.id });
-    }
+    for (const a of library) push({ id: `lib-${a.id}-${i}`, section: i, kind: a.type, source: 'library', title: a.title, text: `${a.title} ${(a.tags || []).join(' ')}`, thumb: a.thumbnail || (a.type === 'image' ? a.file : null), preview: a.type === 'video' ? a.file : null, duration: a.duration, width: a.width, height: a.height, license: a.license, author: a.attribution, rights: a.rights || rightsForLicense(a.license), assetId: a.id, ownerTagged: true });
+    const perScene = await commonsSearch(`${entity} ${q}`.slice(0, 120), 6).catch(() => []);
+    for (const c of [...commonsBySubject, ...perScene]) push({ id: `${c.id}-${i}`, section: i, kind: 'image', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, mime: c.mime, rights: rightsForLicense(c.license) });
     try {
-      const px = await pexelsVideos(q, orientation, 3);
+      const px = await pexelsVideos(q, orientation, 4);
       if (!px.available) unavailable.push('Pexels (no API key)');
-      for (const v of px.items) candidates.push({ id: v.id, section: i, kind: 'video', source: 'pexels', title: v.title, thumb: v.thumbnail, downloadUrl: v.downloadUrl, pageUrl: v.pageUrl, author: v.author, license: v.license, relevance: +Math.max(0.3, coverage(q, v.title)).toFixed(2), rights: 'cleared' });
+      for (const v of px.items) push({ id: `${v.id}-${i}`, section: i, kind: 'video', source: 'pexels', title: v.title, text: v.title, thumb: v.thumbnail, preview: v.preview, downloadUrl: v.downloadUrl, pageUrl: v.pageUrl, author: v.author, license: v.license, duration: v.duration, rights: 'cleared' });
     } catch (e: any) { unavailable.push(`Pexels error: ${e.message}`); }
     try {
-      const yt = await youtubeSearch(q, 3);
+      const yt = await youtubeSearch(`${entity} ${q}`, 3);
       if (!yt.available) unavailable.push('YouTube reference search (no API key)');
-      for (const v of yt.items) candidates.push({ id: v.id, section: i, kind: 'reference', source: 'youtube', title: v.title, thumb: v.thumbnail, pageUrl: v.pageUrl, author: v.author, relevance: +coverage(q, v.title).toFixed(2), rights: 'not cleared — reference only' });
+      for (const v of yt.items) push({ id: `${v.id}-${i}`, section: i, kind: 'reference', source: 'youtube', title: v.title, text: v.title, thumb: v.thumbnail, pageUrl: v.pageUrl, author: v.author, license: 'YouTube Standard License', rights: 'blocked' });
     } catch (e: any) { unavailable.push(`YouTube error: ${e.message}`); }
   }
-  // Wikimedia images found during research are subject-accurate stills.
-  for (const src of story.research?.sources || []) {
-    if (!src.image || /\.svg/i.test(src.image)) continue;
-    const lic = await commonsLicense(commonsFileName(src.image)).catch(() => null);
-    sc.sections.forEach((sec: any, i: number) => {
-      const ctx = `${sec.query} ${sec.heading} ${story.research?.entity}`;
-      const fileWords = commonsFileName(src.image).replace(/\.\w+$/, '').replace(/[_-]+/g, ' ');
-      const rel = Math.max(coverage(src.title, ctx), coverage(fileWords, ctx));
-      if (rel >= 0.3) candidates.push({ id: `wm-${src.id}-${i}`, section: i, kind: 'image', source: 'wikimedia', title: src.title, thumb: src.image, downloadUrl: src.image.split('?')[0], pageUrl: lic?.url || src.url, author: lic?.artist, license: lic?.license || 'unknown', relevance: +Math.max(rel, 0.5).toFixed(2), rights: lic && /cc|public domain|pd/i.test(lic.license) ? 'cleared' : 'unverified' });
-    });
-  }
-  candidates.sort((a, b) => b.relevance - a.relevance);
+
+  // Score, dedupe and reject unsuitable candidates with an explicit reason.
+  const seen = new Set<string>();
+  const candidates = raw.filter(c => { const k = `${c.section}|${c.downloadUrl || c.assetId || c.id}`; if (seen.has(k)) return false; seen.add(k); return true; }).map(c => {
+    const sec = sc.sections[c.section];
+    const m = matchSubject(entity, sec.query || sec.heading, c.text);
+    let reject: string | null = prevRejected[c.id] || null;
+    if (!reject && c.source === 'youtube') reject = 'Reference only: YouTube videos are not licensed for download or reuse';
+    if (!reject && c.rights === 'blocked') reject = `License not usable on a commercial channel (${c.license})`;
+    if (!reject && m.subject === 'none' && !(c.ownerTagged && m.queryCov >= 0.5)) reject = `Does not depict ${entity} (subject match ${Math.round(m.entityCov * 100)}%)`;
+    if (!reject && c.kind === 'image' && c.width && c.height && Math.max(c.width, c.height) < minEdge) reject = `Too low resolution (${c.width}×${c.height})`;
+    if (!reject && /\b(logo|icon|map|diagram|chart|signature|coat of arms)\b/i.test(c.text)) reject = 'Logo/diagram, not footage of the subject';
+    if (!reject && c.kind === 'video' && c.duration && c.duration < 2) reject = 'Clip shorter than 2s';
+    const { text, ...rest } = c;
+    return { ...rest, relevance: m.relevance, subject: m.subject, rejected: !!reject, rejectReason: reject, rejectedBy: prevRejected[c.id] ? 'user' : reject ? 'auto' : null, clipStart: c.kind === 'video' && c.duration ? +Math.min(c.duration * 0.1, 3).toFixed(1) : 0 };
+  }).sort((a, b) => b.relevance - a.relevance);
+
+  // One pick per scene: cleared, not rejected, prefer exact subject, avoid repeating the same media.
   const selection: Record<number, string | null> = {};
   const used = new Set<string>();
+  const rank = (c: any) => ({ exact: 3, brand: 2, related: 1, none: 0 } as any)[c.subject] * 10 + c.relevance + (c.kind === 'video' ? 0.5 : 0);
   sc.sections.forEach((_: any, i: number) => {
-    const pick = candidates.find(c => c.section === i && c.rights === 'cleared' && !used.has(c.title)) || candidates.find(c => c.section === i && c.rights === 'cleared');
+    const ok = candidates.filter(c => c.section === i && !c.rejected && c.rights === 'cleared').sort((a, b) => rank(b) - rank(a));
+    const pick = ok.find(c => !used.has(c.downloadUrl || c.assetId)) || ok[0];
     selection[i] = pick?.id ?? null;
-    if (pick) used.add(pick.title);
+    if (pick) used.add(pick.downloadUrl || pick.assetId);
   });
   const missing = Object.entries(selection).filter(([, v]) => !v).map(([k]) => +k);
-  docs.put('story', { id: story.id, footage: { at: new Date().toISOString(), scriptVersion: sc.version, candidates, selection, missing, unavailable: [...new Set(unavailable)] } });
-  if (missing.length) events.log('warn', 'footage', `Missing cleared footage for ${missing.length}/${sc.sections.length} section(s) — brand background will be used`, story.id);
-  else events.log('success', 'footage', `Footage selected for all ${sc.sections.length} sections`, story.id);
+  const coverage_ = sc.sections.map((sec: any, i: number) => { const c = candidates.find(x => x.id === selection[i]); return { section: i, heading: sec.heading, candidateId: c?.id || null, subject: c?.subject || null, available: candidates.filter(x => x.section === i && !x.rejected && x.rights === 'cleared').length, rejected: candidates.filter(x => x.section === i && x.rejected).length }; });
+  docs.put('story', { id: story.id, footage: { at: new Date().toISOString(), scriptVersion: sc.version, entity, candidates, selection, missing, coverage: coverage_, unavailable: [...new Set(unavailable)] } });
+  const rejected = candidates.filter(c => c.rejected).length;
+  if (missing.length) events.log('warn', 'footage', `No cleared subject footage for ${missing.length}/${sc.sections.length} scene(s); ${rejected} candidate(s) rejected`, story.id);
+  else events.log('success', 'footage', `Subject footage selected for all ${sc.sections.length} scenes (${rejected} unsuitable candidates rejected)`, story.id);
 }
 
 /** Download/resolve the selected candidate into a local file, recording it in the rights ledger. */
@@ -257,27 +280,41 @@ export async function render(story: Doc, report: Report) {
   const trims: Record<number, number> = story.trims || {};
 
   report(3, 'Fetching selected footage');
+  const XF = 0.45; // crossfade length; every scene but the last is extended by XF so total length is unchanged
   const inputs: string[] = [], filters: string[] = [], scenes: any[] = [];
   for (const [n, i] of order.entries()) {
-    const d = Math.max(1, durs[i] + (trims[i] || 0));
+    const base = Math.max(1, durs[i] + (trims[i] || 0));
+    const d = base + (n < order.length - 1 ? XF : 0);
     const cand = fx.candidates.find((c: any) => c.id === fx.selection[i]);
     let mat: Awaited<ReturnType<typeof materialize>> = null;
-    try { mat = await materialize(story, cand); } catch (e: any) { events.log('warn', 'render', `Footage download failed (${e.message}); using brand background`, story.id); }
+    const cleared = cand && !cand.rejected && cand.rights === 'cleared' && (!cand.assetId || docs.get('asset', cand.assetId)?.rights !== 'blocked');
+    if (cand && !cleared) events.log('warn', 'render', `Scene ${i + 1}: selected footage is no longer rights-cleared — not used`, story.id);
+    try { if (cleared) mat = await materialize(story, cand); } catch (e: any) { events.log('warn', 'render', `Footage download failed (${e.message}); using brand background`, story.id); }
     const pan = n % 2 ? `(iw-ow)*(1-t/${d.toFixed(2)})` : `(iw-ow)*t/${d.toFixed(2)}`;
     if (mat?.kind === 'image') {
       inputs.push('-loop', '1', '-framerate', '30', '-t', d.toFixed(3), '-i', mat.file);
       filters.push(`[${n}:v]scale=${Math.round(W * 1.18)}:${Math.round(H * 1.18)}:force_original_aspect_ratio=increase,crop=${Math.round(W * 1.18)}:${Math.round(H * 1.18)},crop=${W}:${H}:x='${pan}':y='(ih-oh)/2',setsar=1,fps=30,format=yuv420p[v${n}]`);
     } else if (mat?.kind === 'video') {
-      inputs.push('-stream_loop', '-1', '-t', d.toFixed(3), '-i', mat.file);
+      inputs.push('-ss', String(cand.clipStart || 0), '-stream_loop', '-1', '-t', d.toFixed(3), '-i', mat.file);
       filters.push(`[${n}:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},setsar=1,fps=30,format=yuv420p,trim=duration=${d.toFixed(3)},setpts=PTS-STARTPTS[v${n}]`);
     } else {
       inputs.push('-f', 'lavfi', '-t', d.toFixed(3), '-i', `gradients=s=${W}x${H}:c0=0x0a0a0a:c1=0x3a2a10:c2=0x16100a:speed=0.03:rate=30:seed=${n + 1}`);
       filters.push(`[${n}:v]setsar=1,format=yuv420p[v${n}]`);
     }
-    scenes.push({ section: i, duration: +d.toFixed(2), visual: mat ? cand.source : 'brand-background', title: cand?.title || null });
+    scenes.push({ section: i, duration: +base.toFixed(2), visual: mat ? cand.source : 'brand-background', subject: mat ? cand.subject : null, title: mat ? cand.title : null, license: mat ? cand.license : null, clipStart: mat?.kind === 'video' ? cand.clipStart || 0 : null });
   }
   const N = order.length;
-  filters.push(`${order.map((_, n) => `[v${n}]`).join('')}concat=n=${N}:v=1:a=0[base]`);
+  // Crossfade chain: offset_k = sum of the base durations of the scenes before k.
+  if (N === 1) filters.push(`[v0]null[base]`);
+  else {
+    let prev = 'v0', offset = 0;
+    for (let n = 1; n < N; n++) {
+      offset += scenes[n - 1].duration;
+      const out = n === N - 1 ? 'base' : `x${n}`;
+      filters.push(`[${prev}][v${n}]xfade=transition=fade:duration=${XF}:offset=${offset.toFixed(3)}[${out}]`);
+      prev = out;
+    }
+  }
   let last = 'base';
   let inputIdx = N;
   // Captions: burned-in PNG overlays when the text renderer is available, else soft subtitle track.
@@ -320,7 +357,7 @@ export async function render(story: Doc, report: Report) {
   const p = await probe(out);
   const integrity = { durationOk: Math.abs(p.duration - nar.duration) < 1, hasVideo: !!p.video, hasAudio: !!p.audio, resolutionOk: p.video?.width === W && p.video?.height === H };
   if (!integrity.hasVideo || !integrity.hasAudio) throw new Error('Output integrity check failed: missing stream');
-  docs.put('story', { id: story.id, renders: [{ version, at: new Date().toISOString(), file: mediaUrl(out), profile: prof.name, width: W, height: H, duration: +p.duration.toFixed(2), size: p.size, encodeSec: Math.round((Date.now() - t0) / 1000), captionMode, scenes, integrity, scriptVersion: sc.version, narrationVersion: nar.version }] });
+  docs.put('story', { id: story.id, renders: [{ version, at: new Date().toISOString(), file: mediaUrl(out), profile: prof.name, width: W, height: H, duration: +p.duration.toFixed(2), size: p.size, encodeSec: Math.round((Date.now() - t0) / 1000), captionMode, transitions: N > 1 ? `crossfade ${XF}s` : 'none', scenes, integrity, scriptVersion: sc.version, narrationVersion: nar.version }] });
   events.log('success', 'render', `Rendered v${version} (${(p.size / 1e6).toFixed(1)} MB, ${p.duration.toFixed(1)}s, captions ${captionMode})`, story.id);
 }
 
@@ -331,9 +368,14 @@ export async function qc(story: Doc, report: Report) {
   if (!r) throw new Error('Nothing rendered');
   const file = abs(r.file);
   const checks: any[] = [];
-  const add = (category: string, label: string, status: 'pass' | 'warn' | 'fail', finding: string, evidence?: any, weight = 10) => checks.push({ category, label, status, finding, evidence, weight });
-  report(10, 'Probing streams');
+  const add = (category: string, label: string, status: 'pass' | 'warn' | 'fail' | 'skipped', finding: string, evidence?: any, weight = 10) => checks.push({ category, label, status, finding, evidence, weight: status === 'skipped' ? 0 : weight });
+  if (!existsSync(file)) throw new Error(`Render artifact missing on disk: ${r.file}`);
+  report(5, 'Probing streams');
   const p = await probe(file);
+  report(8, 'Decoding every frame');
+  const dec = await run('ffmpeg', ['-hide_banner', '-v', 'error', '-i', file, '-f', 'null', '-']).then(x => x.stderr.trim()).catch((e: any) => e.message);
+  add('Technical', 'Decoding integrity', dec ? 'fail' : 'pass', dec ? `Decoder errors: ${dec.split('\n').slice(0, 3).join(' | ')}` : 'Full decode completed with no errors', dec ? dec.split('\n').slice(0, 20) : undefined, 15);
+  add('Technical', 'Encoding', p.video?.codec === 'h264' && p.audio?.codec === 'aac' && p.video.width === r.width && p.video.height === r.height ? 'pass' : 'fail', `${p.video?.codec}/${p.audio?.codec} ${p.video?.width}×${p.video?.height} @ ${p.video?.fps} (expected h264/aac ${r.width}×${r.height})`);
   add('Technical', 'Output integrity', p.video && p.audio ? 'pass' : 'fail', `${p.video?.width}×${p.video?.height} ${p.video?.codec}, ${p.audio?.codec}, ${p.duration.toFixed(1)}s`, p, 15);
   add('Technical', 'Duration', p.duration <= 60 || r.profile === 'landscape' ? 'pass' : 'fail', `${p.duration.toFixed(1)}s${r.profile === 'shorts' ? ' (Shorts limit 60s)' : ''}`);
   report(30, 'Scanning for black, frozen frames and silence');
@@ -351,8 +393,28 @@ export async function qc(story: Doc, report: Report) {
   const capMatch = sc ? coverage(narrationText(sc), capText) : 0;
   add('Captions', 'Caption ↔ script match', capMatch > 0.98 ? 'pass' : 'fail', `${Math.round(capMatch * 100)}% of script words present in captions (${r.captionMode})`);
   add('Captions', 'Narration matches current script', nar?.scriptVersion === sc?.version ? 'pass' : 'fail', `Narration from script v${nar?.scriptVersion}, current v${sc?.version}`, undefined, 12);
-  const subject = r.scenes.filter((x: any) => x.visual !== 'brand-background').length / r.scenes.length;
-  add('Subject', 'Subject correctness', subject >= 0.6 ? 'pass' : subject > 0 ? 'warn' : 'fail', `${Math.round(subject * 100)}% of scenes show sourced subject footage`, r.scenes, 15);
+  // Missing assets and subject coverage come from what was actually rendered, scene by scene.
+  const missingScenes = r.scenes.filter((x: any) => x.visual === 'brand-background');
+  add('Assets', 'Missing assets', missingScenes.length ? (missingScenes.length === r.scenes.length ? 'fail' : 'warn') : 'pass', missingScenes.length ? `Scene(s) ${missingScenes.map((x: any) => x.section + 1).join(', ')} rendered on the brand background (no cleared footage)` : 'Every scene used its selected footage', missingScenes, 12);
+  const subjectScenes = r.scenes.filter((x: any) => x.subject === 'exact' || x.subject === 'brand');
+  const subjDur = subjectScenes.reduce((acc: number, x: any) => acc + x.duration, 0) / r.scenes.reduce((acc: number, x: any) => acc + x.duration, 0);
+  add('Subject', 'Subject coverage', subjDur >= 0.6 ? 'pass' : subjDur >= 0.3 ? 'warn' : 'fail', `${Math.round(subjDur * 100)}% of runtime shows footage matched to “${story.footage?.entity || story.research?.entity}” (${subjectScenes.filter((x: any) => x.subject === 'exact').length} exact, ${subjectScenes.filter((x: any) => x.subject === 'brand').length} brand-level)`, r.scenes.map((x: any) => ({ scene: x.section + 1, subject: x.subject, source: x.visual, title: x.title })), 15);
+  // Caption timing measured from the cue list against the real file.
+  const cues = nar?.cues || [];
+  const short = cues.filter((c: any) => c.end - c.start < 0.6), overlap = cues.filter((c: any, k: number) => k && c.start < cues[k - 1].end - 0.01), late = cues.filter((c: any) => c.end > p.duration + 0.05);
+  add('Captions', 'Caption timing', late.length || overlap.length ? 'fail' : short.length ? 'warn' : 'pass', `${cues.length} cues; ${short.length} under 0.6s, ${overlap.length} overlapping, ${late.length} past end of video`, [...short, ...overlap, ...late].slice(0, 10));
+  // Multimodal review on real frames (only when a vision model is configured and reachable).
+  if (s.qc.multimodal) {
+    report(82, 'Reviewing frames with vision model');
+    const v = await visionReview(file, r, story.footage?.entity || story.research?.entity || story.title, s.qc.visionModel, s.qc.frames).catch((e: any) => ({ error: e.message }));
+    if ('error' in v) add('Subject', 'Visual subject check (AI)', 'skipped', `Not performed: ${v.error}`);
+    else {
+      const bad = v.frames.filter((f: any) => !f.shows_subject);
+      add('Subject', 'Visual subject check (AI)', bad.length === 0 ? 'pass' : bad.length < v.frames.length / 2 ? 'warn' : 'fail', `${v.model} reviewed ${v.frames.length} frames: ${v.frames.length - bad.length} show the subject${bad.length ? `; not at ${bad.map((f: any) => `${f.t}s`).join(', ')}` : ''}`, v.frames, 12);
+      const issues = v.frames.filter((f: any) => f.quality_issues?.length);
+      add('Visual', 'Visual quality (AI)', issues.length > v.frames.length / 2 ? 'warn' : 'pass', issues.length ? issues.map((f: any) => `${f.t}s: ${f.quality_issues.join(', ')}`).join('; ') : 'No visual defects reported', undefined, 6);
+    }
+  } else add('Subject', 'Visual subject check (AI)', 'skipped', 'Multimodal review disabled in settings');
   const a = sc?.analysis;
   add('Narrative', 'Factual consistency', a?.unsupportedNumbers?.length ? 'fail' : 'pass', a?.unsupportedNumbers?.length ? `Numbers not in verified research: ${a.unsupportedNumbers.join(', ')}` : 'All figures trace to verified claims', undefined, 15);
   add('Narrative', 'Pending research review', (story.research?.claims || []).some((c: any) => c.review === 'pending') ? 'warn' : 'pass', `${(story.research?.claims || []).filter((c: any) => c.review === 'pending').length} claim(s) awaiting review`);
@@ -360,10 +422,11 @@ export async function qc(story: Doc, report: Report) {
   add('Brand', 'Brand voice', a?.banned?.length ? 'fail' : a?.fillers?.length > 2 ? 'warn' : 'pass', a?.banned?.length ? `Banned: ${a.banned.join(', ')}` : `${a?.fillers?.length || 0} filler word type(s)`);
   const rights = (story.footage?.candidates || []).filter((c: any) => Object.values(story.footage.selection).includes(c.id));
   add('Rights', 'Footage rights', rights.every((c: any) => c.rights === 'cleared') ? 'pass' : 'fail', rights.map((c: any) => `${c.source}: ${c.license || c.rights}`).join('; ') || 'Brand background only', undefined, 12);
-  const maxScore = checks.reduce((acc, c) => acc + c.weight, 0);
+  const maxScore = checks.reduce((acc, c) => acc + c.weight, 0) || 1;
   const score = Math.round(100 * checks.reduce((acc, c) => acc + (c.status === 'pass' ? c.weight : c.status === 'warn' ? c.weight * 0.5 : 0), 0) / maxScore);
-  const verdict = checks.some(c => c.status === 'fail') ? 'BLOCKED' : score >= s.runner.qcMinScore ? (checks.some(c => c.status === 'warn') ? 'PASS_WARNING' : 'PASS') : 'NEEDS_REVISION';
-  const rep = { at: new Date().toISOString(), renderVersion: r.version, verdict, score, checks };
+  const critical = checks.filter(c => c.status === 'fail');
+  const verdict = critical.length ? 'BLOCKED' : score >= s.runner.qcMinScore ? (checks.some(c => c.status === 'warn') ? 'PASS_WARNING' : 'PASS') : 'NEEDS_REVISION';
+  const rep = { at: new Date().toISOString(), renderVersion: r.version, verdict, score, checks, critical: critical.map(c => c.label) };
   docs.put('story', { id: story.id, qc: [rep] });
   events.log(verdict.startsWith('PASS') ? 'success' : 'warn', 'qc', `QC ${verdict} (${score}/100) on render v${r.version}`, story.id);
 }
@@ -417,6 +480,28 @@ export async function pkg(story: Doc, report: Report) {
   ];
   docs.put('story', { id: story.id, package: { at: new Date().toISOString(), titles, title: titles[0].text, description, hashtags, thumbnails: thumbs, thumbnail: thumbs[0]?.file, thumbText, consistency, renderVersion: r.version } });
   events.log('success', 'package', `Publishing package ready: ${titles.length} titles, ${thumbs.length} thumbnails`, story.id);
+}
+
+/** Extract frames at scene midpoints and ask a local vision model whether each shows the subject. */
+async function visionReview(file: string, r: any, entity: string, model: string, n: number) {
+  const s = getSettings();
+  const tags = await fetch(`${s.llm.ollamaUrl}/api/show`, { method: 'POST', body: JSON.stringify({ model }), signal: AbortSignal.timeout(5000) }).then(x => x.ok ? x.json() : null).catch(() => null);
+  if (!tags) throw new Error(`vision model ${model} not available in Ollama`);
+  if (!(tags.capabilities || []).includes('vision')) throw new Error(`${model} has no vision capability`);
+  let t = 0; const mids = r.scenes.map((x: any) => { const m = t + x.duration / 2; t += x.duration; return +m.toFixed(2); });
+  const times = (mids.length > n ? mids.filter((_: any, i: number) => i % Math.ceil(mids.length / n) === 0) : mids).slice(0, n);
+  const frames: any[] = [];
+  for (const ft of times) {
+    const jpg = path.join(path.dirname(file), `qc-frame-${ft}.jpg`);
+    await run('ffmpeg', ['-hide_banner', '-y', '-ss', String(ft), '-i', file, '-frames:v', '1', '-vf', 'scale=512:-2', jpg]);
+    const img = readFileSync(jpg).toString('base64');
+    const res = await fetch(`${s.llm.ollamaUrl}/api/chat`, { method: 'POST', signal: AbortSignal.timeout(180_000), body: JSON.stringify({ model, stream: false, think: false, format: 'json', options: { temperature: 0 },
+      messages: [{ role: 'user', images: [img], content: `This is a frame from a short video about "${entity}". Ignore any caption text. Return JSON {"shows_subject": true|false (does the image actually show ${entity} or clearly the same kind of object from that brand), "description": "what is visible, max 15 words", "quality_issues": [list visible defects such as blur, black frame, watermark, low resolution; empty if none]}` }] }) });
+    if (!res.ok) throw new Error(`vision request failed (${res.status})`);
+    const out = JSON.parse((await res.json()).message?.content || '{}');
+    frames.push({ t: ft, frame: mediaUrl(jpg), shows_subject: !!out.shows_subject, description: String(out.description || ''), quality_issues: Array.isArray(out.quality_issues) ? out.quality_issues.slice(0, 4) : [] });
+  }
+  return { model, frames };
 }
 
 export const STAGE_FNS: Record<Exclude<Stage, 'publish'>, (story: Doc, report: Report) => Promise<void>> = { research, script, voice, footage, render, qc, package: pkg };

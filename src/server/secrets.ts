@@ -12,7 +12,7 @@ export function getSecret(key: SecretKey): string | null {
   if (process.env[key]) return process.env[key]!;
   if (cache.has(key)) return cache.get(key)!;
   let v: string | null = null;
-  if (process.platform === 'darwin') {
+  if (process.platform === 'darwin' && !process.env.LV_NO_KEYCHAIN) {
     try { v = execFileSync('security', ['find-generic-password', '-s', SERVICE, '-a', key, '-w'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || null; }
     catch { v = null; }
   }
@@ -21,7 +21,7 @@ export function getSecret(key: SecretKey): string | null {
 }
 
 export function setSecret(key: SecretKey, value: string | null) {
-  if (process.platform !== 'darwin') throw new Error('Keychain storage requires macOS; use environment variables instead.');
+  if (process.platform !== 'darwin' || process.env.LV_NO_KEYCHAIN) throw new Error('Keychain storage unavailable here; use environment variables instead.');
   cache.delete(key);
   try { execFileSync('security', ['delete-generic-password', '-s', SERVICE, '-a', key], { stdio: 'ignore' }); } catch { /* absent */ }
   if (value) execFileSync('security', ['add-generic-password', '-s', SERVICE, '-a', key, '-w', value, '-U'], { stdio: 'ignore' });

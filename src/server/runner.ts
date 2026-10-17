@@ -2,10 +2,11 @@
 // (running/paused/stopped) is enforced here, not just shown in the UI.
 import { execFile } from 'node:child_process';
 import os from 'node:os';
-import { docs, jobs, events, Doc, Job } from './db';
+import { docs, jobs, events, Doc, Job, classify, JobError } from './db';
 import { getSettings, updateSettings } from './settings';
 import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript } from './pipeline';
-import { youtubeStatus, upload, setThumbnail, videos } from './youtube';
+import { youtubeStatus, startUpload, finishUpload, setThumbnail, videos } from './youtube';
+import { statSync } from 'node:fs';
 
 // ------------------------------------------------------------ timezone-safe slot math
 function tzParts(at: Date, timeZone: string) {
@@ -55,15 +56,33 @@ export function notify(title: string, message: string, kind: 'onFailure' | 'onPu
 // ------------------------------------------------------------ story state
 export const ACTIVE = ['in_production', 'awaiting_approval', 'approved'];
 
-export function blockStory(story: Doc, reason: string) {
-  if (story.blockedReason === reason) return;
-  docs.put('story', { id: story.id, status: 'blocked', blockedReason: reason, blockedFrom: story.status });
+/** Human-facing publication phase derived from real state (never inferred from intent). */
+export function phase(story: Doc, liveJob?: Job | null): string {
+  const p = story.publication;
+  if (p?.status === 'dry_run') return 'Dry run';
+  if (p?.status === 'published_public') return 'Publicly published';
+  if (p?.status === 'scheduled_youtube') return 'Scheduled on YouTube';
+  if (p?.status === 'uploaded_private') return 'Uploaded privately';
+  if (p?.status === 'uploaded_unlisted') return 'Uploaded unlisted';
+  if (liveJob?.kind === 'publish' && liveJob.status === 'running') return 'Upload in progress';
+  if (liveJob?.kind === 'publish' && liveJob.status === 'queued') return 'Upload queued';
+  if (story.status === 'blocked' && story.blockedStage === 'publish') return 'Failed';
+  if (story.status === 'approved') return story.slot ? 'Scheduled locally' : 'Approved';
+  if (story.status === 'awaiting_approval') return 'Ready for review';
+  if (story.status === 'blocked') return 'Blocked';
+  if (story.status === 'in_production') return 'Draft';
+  return story.status;
+}
+
+export function blockStory(story: Doc, reason: string, stage?: string) {
+  if (story.blockedReason === reason && story.status === 'blocked') return;
+  docs.put('story', { id: story.id, status: 'blocked', blockedReason: reason, blockedFrom: story.status === 'blocked' ? story.blockedFrom : story.status, blockedStage: stage ?? null });
   events.log('error', 'runner', `Blocked: ${reason}`, story.id);
   notify(story.title, `Blocked — ${reason}`, 'onFailure');
 }
 
 /** Apply the outcome of a finished stage to story status (approval gates). */
-function afterStage(storyId: string, stage: Stage) {
+export function afterStage(storyId: string, stage: Stage) {
   const s = getSettings().runner;
   const story = docs.get('story', storyId)!;
   if (stage === 'qc') {
@@ -121,7 +140,7 @@ export async function tick() {
     if (!stage || stage === 'publish') continue;
     const latest = jobs.list({ storyId: st.id }).find(j => j.kind === stage);
     const failed = latest?.status === 'failed' ? latest : null;
-    if (failed) { blockStory(st, `${stage} failed after ${failed.attempts} attempt(s): ${failed.error}`); continue; }
+    if (failed) { blockStory(st, `${stage} failed (${failed.error_class || 'error'}) after ${failed.attempts} attempt(s): ${failed.error}`, stage); continue; }
     if (stage === 'script' && st.research?.claims?.every((c: any) => c.review === 'pending' || c.review === 'rejected')) { blockStory(st, 'No research claims passed review'); continue; }
     if (jobs.enqueue(st.id, stage, { maxAttempts: s.maxAttempts, target: stage === 'research' || stage === 'script' || stage === 'package' ? 'any' : 'local' })) {
       events.log('info', 'runner', `Queued ${stage}`, st.id);
@@ -129,30 +148,56 @@ export async function tick() {
   }
   // 4. Publish approved videos ahead of their slot (YouTube holds them private until publishAt).
   const yt = youtubeStatus();
+  const live = getSettings().publishing.mode === 'live';
   for (const st of docs.list('story').filter(x => x.status === 'approved' && x.slot && !x.publication)) {
     if (Date.parse(st.slot) - now.getTime() > 6 * 36e5) continue;
-    if (!yt.connected) { blockStory(st, 'YouTube is not connected — cannot publish'); continue; }
+    // QC gate re-checked at publish time: an approval never outlives a failed/stale report.
+    if (!st.qc?.[0]?.verdict?.startsWith('PASS') || st.qc[0].renderVersion !== st.renders?.[0]?.version) { blockStory(st, 'Publication refused: no passing QC report for the current render', 'publish'); continue; }
+    if (live && !yt.connected) { blockStory(st, 'YouTube is not connected — cannot publish', 'publish'); continue; }
+    if (live && yt.needsReauth) { blockStory(st, `YouTube authorization expired — reconnect the channel (${yt.reauthReason})`, 'publish'); continue; }
     jobs.enqueue(st.id, 'publish', { maxAttempts: s.maxAttempts, target: 'local' });
   }
 }
 
 // ------------------------------------------------------------ publish stage
 async function publish(story: Doc, report: (p: number, d?: string) => void) {
-  if (story.publication?.videoId) return; // idempotent: never upload twice
+  const pubSettings = getSettings().publishing;
+  if (story.publication?.videoId || story.publication?.status === 'dry_run') return; // idempotent: never upload twice
   const r = story.renders?.[0], pk = story.package;
-  if (!r || !pk) throw new Error('Nothing to publish');
-  if (story.status !== 'approved') throw new Error('Story is not approved');
-  report(10, 'Uploading to YouTube');
+  if (!r || !pk) throw new JobError('Nothing to publish', 'permanent');
+  if (story.status !== 'approved') throw new JobError('Story is not approved', 'permanent');
+  if (!story.qc?.[0]?.verdict?.startsWith('PASS') || story.qc[0].renderVersion !== r.version) throw new JobError('No passing QC report for the current render', 'quality');
   const tags = pk.hashtags.filter((h: any) => h.relevant).map((h: any) => h.tag);
-  const res = await upload(mediaPath(r.file), { title: pk.title, description: pk.description, tags, publishAt: story.slot });
-  docs.put('story', { id: story.id, publication: { videoId: res.videoId, url: `https://youtu.be/${res.videoId}`, uploadedAt: new Date().toISOString(), privacyStatus: res.privacyStatus, publishAt: res.publishAt, reconciled: false } });
+  const file = mediaPath(r.file);
+  if (pubSettings.mode !== 'live') {
+    // Dry run: validate exactly what would be sent, but never contact YouTube or claim publication.
+    const size = statSync(file).size;
+    docs.put('story', { id: story.id, status: 'dry_run', publication: { status: 'dry_run', at: new Date().toISOString(), wouldUpload: { title: pk.title, bytes: size, tags, privacy: pubSettings.privacy, publishAt: story.slot } } });
+    events.log('info', 'publish', `Dry run: would upload “${pk.title}” (${(size / 1e6).toFixed(1)} MB, ${pubSettings.privacy}). Nothing was sent to YouTube.`, story.id);
+    return;
+  }
+  report(5, 'Starting upload session');
+  let session = story.publication?.uploadSession;
+  if (!session) {
+    session = await startUpload(statSync(file).size, { title: pk.title, description: pk.description, tags, publishAt: story.slot, privacy: pubSettings.privacy });
+    docs.put('story', { id: story.id, publication: { status: 'uploading', uploadSession: session, startedAt: new Date().toISOString() } });
+  }
+  report(15, 'Uploading video');
+  let res;
+  try { res = await finishUpload(session.location, file); }
+  catch (e: any) {
+    if (/session expired/.test(e.message)) docs.put('story', { id: story.id, publication: { status: 'upload_failed', lastError: e.message } }); // next attempt opens a new session
+    throw e;
+  }
+  const status = res.publishAt ? 'scheduled_youtube' : res.privacyStatus === 'public' ? 'published_public' : res.privacyStatus === 'unlisted' ? 'uploaded_unlisted' : 'uploaded_private';
+  docs.put('story', { id: story.id, status: status === 'published_public' ? 'published' : 'uploaded', publication: { status, videoId: res.videoId, url: `https://youtu.be/${res.videoId}`, uploadedAt: new Date().toISOString(), privacyStatus: res.privacyStatus, publishAt: res.publishAt, resumed: res.resumed, reconciled: false } });
   report(80, 'Setting thumbnail');
-  const thumbErr = pk.thumbnail ? await setThumbnail(res.videoId, mediaPath(pk.thumbnail)) : null;
+  const thumbErr = pk.thumbnail ? await setThumbnail(res.videoId, mediaPath(pk.thumbnail)).catch(e => e.message) : null;
   report(90, 'Reconciling with YouTube');
-  const [v] = await videos([res.videoId]);
-  docs.put('story', { id: story.id, status: 'published', publication: { ...docs.get('story', story.id)!.publication, reconciled: !!v, uploadStatus: v?.uploadStatus, thumbnailError: thumbErr } });
-  events.log('success', 'publish', `Uploaded to YouTube as ${res.videoId} (${res.publishAt ? `scheduled ${res.publishAt}` : res.privacyStatus})`, story.id);
-  notify(story.title, res.publishAt ? 'Uploaded and scheduled on YouTube' : 'Published to YouTube', 'onPublish');
+  const [v] = await videos([res.videoId]).catch(() => [null]);
+  docs.put('story', { id: story.id, publication: { ...docs.get('story', story.id)!.publication, reconciled: !!v, uploadStatus: v?.uploadStatus, thumbnailError: thumbErr } });
+  events.log('success', 'publish', `Uploaded to YouTube as ${res.videoId} — ${status.replace(/_/g, ' ')}${res.publishAt ? ` for ${res.publishAt}` : ''}`, story.id);
+  notify(story.title, status === 'scheduled_youtube' ? 'Uploaded and scheduled on YouTube' : status === 'published_public' ? 'Published to YouTube' : 'Uploaded to YouTube (not public)', 'onPublish');
 }
 
 // ------------------------------------------------------------ local worker
@@ -162,7 +207,7 @@ const HEAVY = ['voice', 'render', 'qc', 'publish'];
 const lanes = { light: null as Job | null, heavy: null as Job | null };
 
 export async function runJob(job: Job, worker: string) {
-  const report = (p: number, d?: string) => jobs.progress(job.id, p, d);
+  const report = (p: number, d?: string) => { jobs.progress(job.id, p, d, worker); };
   const label = `${job.kind}${job.story_id !== '_system' ? '' : ' (system)'}`;
   try {
     if (job.kind === 'discover') await discover(report);
@@ -182,11 +227,16 @@ export async function runJob(job: Job, worker: string) {
       if (st?.chain && st.status === 'in_production' && state === 'paused') { const ns = nextStage(st); if (ns && ns !== 'publish') jobs.enqueue(st.id, ns); }
     }
   } catch (e: any) {
-    const fatal = e.fatal || /not connected|not configured|No verified claims|not approved/i.test(e.message);
-    jobs.fail(job.id, e.message, !fatal);
-    events.log('error', job.kind, `${label} failed: ${e.message}`, job.story_id === '_system' ? undefined : job.story_id);
-    const after = jobs.get(job.id);
-    if (after?.status === 'failed') notify(docs.get('story', job.story_id)?.title || label, `${job.kind} failed: ${e.message.slice(0, 80)}`, 'onFailure');
+    const cls = e.fatal ? 'permanent' : classify(e);
+    const outcome = jobs.fail(job.id, e.message, cls, worker);
+    const sid = job.story_id === '_system' ? undefined : job.story_id;
+    events.log(outcome === 'requeued' ? 'warn' : 'error', job.kind, `${label} ${outcome === 'requeued' ? 'will retry' : 'failed'} [${cls}]: ${e.message}`, sid);
+    if (outcome === 'failed') {
+      notify(docs.get('story', job.story_id)?.title || label, `${job.kind} failed: ${e.message.slice(0, 80)}`, 'onFailure');
+      const st = sid && docs.get('story', sid);
+      // Stages that fail permanently block the story immediately, with the classified reason.
+      if (st && ['in_production', 'approved'].includes(st.status)) blockStory(st, `${job.kind} failed [${cls}]: ${e.message}`, job.kind);
+    }
   }
 }
 
@@ -196,6 +246,8 @@ function heartbeatLocal() {
 }
 
 export function startLoops() {
+  const recovered = jobs.requeueWorker(LOCAL_WORKER);
+  if (recovered) events.log('warn', 'runner', `Recovered ${recovered} job(s) interrupted by the previous shutdown`);
   setInterval(() => { tick().catch(e => events.log('error', 'runner', `Tick failed: ${e.message}`)); }, 15_000);
   setInterval(heartbeatLocal, 5_000);
   heartbeatLocal();
@@ -207,7 +259,7 @@ export function startLoops() {
       if (!job) continue;
       lanes[lane] = job;
       heartbeatLocal();
-      const hb = setInterval(() => jobs.progress(job.id, jobs.get(job.id)?.progress ?? 0), 30_000);
+      const hb = setInterval(() => jobs.progress(job.id, jobs.get(job.id)?.progress ?? 0, undefined, LOCAL_WORKER), 30_000);
       runJob(job, LOCAL_WORKER).finally(() => { clearInterval(hb); lanes[lane] = null; heartbeatLocal(); });
     }
   }, 2_000);
@@ -227,7 +279,13 @@ export function explain(story: Doc) {
   const s = getSettings().runner;
   if (story.status === 'blocked') return story.blockedReason;
   if (story.status === 'awaiting_approval') return 'Waiting for human approval (approval rule: manual or QC not a clean PASS)';
-  if (story.status === 'approved') return story.slot ? (youtubeStatus().connected ? `Uploads within 6h of slot` : 'YouTube not connected') : 'Approved but has no slot';
+  if (story.status === 'approved') {
+    if (!story.slot) return 'Approved but has no slot';
+    if (getSettings().publishing.mode !== 'live') return 'Dry-run mode: will validate the upload at its slot without sending anything to YouTube';
+    return youtubeStatus().connected ? 'Uploads within 6h of slot' : 'YouTube not connected';
+  }
+  if (story.status === 'dry_run') return 'Dry run complete — nothing was uploaded';
+  if (story.status === 'uploaded') return `On YouTube: ${story.publication?.status?.replace(/_/g, ' ')}`;
   if (s.state !== 'running') return `Runner is ${s.state} — no automatic progress`;
   const live = jobs.list({ storyId: story.id }).find(j => j.status === 'queued' || j.status === 'running');
   if (live?.status === 'running') return `${live.kind} running on ${live.worker} (${live.progress}%)`;

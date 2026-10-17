@@ -63,6 +63,33 @@ export async function commonsLicense(file: string) {
   return { license: strip(md.LicenseShortName?.value) || 'unknown', artist: strip(md.Artist?.value) || 'unknown', url: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(file)}` };
 }
 
+/** License → rights status for a commercial channel. Attribution licenses are usable with credit;
+ *  NonCommercial / NoDerivatives are blocked (monetized channel, cropped/panned edits). */
+export function rightsForLicense(license?: string | null): 'cleared' | 'unverified' | 'blocked' {
+  const l = (license || '').toLowerCase();
+  if (!l || l === 'unknown') return 'unverified';
+  if (/\bnc\b|non-?commercial|\bnd\b|no-?deriv/.test(l)) return 'blocked';
+  if (/^cc[ -]?by(\b|-sa)|cc0|public domain|^pd|pexels license/.test(l)) return 'cleared';
+  return 'unverified'; // fair use, GFDL-only, "copyrighted free use" etc. need a human decision
+}
+
+export type CommonsItem = { id: string; file: string; title: string; description: string; thumb: string; downloadUrl: string; width: number; height: number; mime: string; license: string; author: string; pageUrl: string; credit: string };
+
+/** Search Wikimedia Commons for freely licensed images of a specific subject. */
+export async function commonsSearch(query: string, limit = 8): Promise<CommonsItem[]> {
+  const q = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: `${query} filetype:bitmap`, gsrnamespace: '6', gsrlimit: String(limit), prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: '1920', format: 'json', origin: '*' });
+  const r = await fetch(`https://commons.wikimedia.org/w/api.php?${q}`, { headers: UA, signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`Commons search ${r.status}`);
+  const d = await r.json();
+  const strip = (x?: string) => (x || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  return Object.values(d.query?.pages || {}).map((p: any) => {
+    const ii = p.imageinfo?.[0]; if (!ii) return null;
+    const md = ii.extmetadata || {};
+    const file = p.title.replace(/^File:/, '');
+    return { id: `cm-${p.pageid}`, file, title: file.replace(/\.\w+$/, '').replace(/[_-]+/g, ' '), description: strip(md.ImageDescription?.value).slice(0, 300), thumb: ii.thumburl || ii.url, downloadUrl: ii.thumburl || ii.url, width: ii.width, height: ii.height, mime: ii.mime, license: strip(md.LicenseShortName?.value) || 'unknown', author: strip(md.Artist?.value) || 'unknown', pageUrl: ii.descriptionurl, credit: strip(md.Credit?.value) } as CommonsItem;
+  }).filter(Boolean) as CommonsItem[];
+}
+
 export async function pexelsVideos(query: string, orientation: 'portrait' | 'landscape', limit = 4) {
   const key = getSecret('PEXELS_API_KEY');
   if (!key) return { available: false as const, items: [] };
@@ -73,7 +100,7 @@ export async function pexelsVideos(query: string, orientation: 'portrait' | 'lan
     available: true as const,
     items: (d.videos || []).map((v: any) => {
       const file = [...v.video_files].filter((f: any) => f.file_type === 'video/mp4').sort((a: any, b: any) => Math.abs(a.height - 1920) - Math.abs(b.height - 1920))[0];
-      return { id: `pexels-${v.id}`, title: v.url.split('/').filter(Boolean).pop()?.replace(/-\d+$/, '').replace(/-/g, ' ') || query, thumbnail: v.image, downloadUrl: file?.link, duration: v.duration, pageUrl: v.url, author: v.user?.name, license: 'Pexels License' };
+      return { id: `pexels-${v.id}`, preview: [...v.video_files].filter((f: any) => f.file_type === 'video/mp4').sort((a: any, b: any) => a.width - b.width)[0]?.link, title: v.url.split('/').filter(Boolean).pop()?.replace(/-\d+$/, '').replace(/-/g, ' ') || query, thumbnail: v.image, downloadUrl: file?.link, duration: v.duration, pageUrl: v.url, author: v.user?.name, license: 'Pexels License' };
     }).filter((x: any) => x.downloadUrl),
   };
 }

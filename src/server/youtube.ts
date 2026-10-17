@@ -2,13 +2,19 @@
 // Nothing here fabricates success: every result comes from the YouTube API response.
 import { readFileSync, statSync } from 'node:fs';
 import { getSecret, setSecret } from './secrets';
-import { kv } from './db';
+import { kv, JobError } from './db';
+
+// Endpoints are overridable only so tests can exercise the real code against a local mock.
+const OAUTH = process.env.LV_GOOGLE_OAUTH_BASE || 'https://oauth2.googleapis.com';
+const API = process.env.LV_YOUTUBE_API_BASE || 'https://www.googleapis.com';
+const ANALYTICS = process.env.LV_YOUTUBE_ANALYTICS_BASE || 'https://youtubeanalytics.googleapis.com';
 
 const SCOPES = ['https://www.googleapis.com/auth/youtube.upload', 'https://www.googleapis.com/auth/youtube.readonly', 'https://www.googleapis.com/auth/yt-analytics.readonly'];
 
 export function youtubeStatus() {
   const channel = kv.get('youtube_channel', {} as any);
-  return { clientConfigured: !!(getSecret('YOUTUBE_CLIENT_ID') && getSecret('YOUTUBE_CLIENT_SECRET')), connected: !!getSecret('YOUTUBE_REFRESH_TOKEN'), channel: channel.id ? channel : null };
+  const reauth = kv.get('youtube_reauth', { needed: false, reason: '' } as any);
+  return { clientConfigured: !!(getSecret('YOUTUBE_CLIENT_ID') && getSecret('YOUTUBE_CLIENT_SECRET')), connected: !!getSecret('YOUTUBE_REFRESH_TOKEN'), needsReauth: !!reauth.needed, reauthReason: reauth.reason || null, channel: channel.id ? channel : null };
 }
 
 export function authUrl(redirectUri: string, state: string) {
@@ -18,12 +24,13 @@ export function authUrl(redirectUri: string, state: string) {
 }
 
 export async function exchangeCode(code: string, redirectUri: string) {
-  const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ code, client_id: getSecret('YOUTUBE_CLIENT_ID')!, client_secret: getSecret('YOUTUBE_CLIENT_SECRET')!, redirect_uri: redirectUri, grant_type: 'authorization_code' }) });
+  const r = await fetch(`${OAUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ code, client_id: getSecret('YOUTUBE_CLIENT_ID')!, client_secret: getSecret('YOUTUBE_CLIENT_SECRET')!, redirect_uri: redirectUri, grant_type: 'authorization_code' }) });
   const d = await r.json();
   if (!r.ok || !d.refresh_token) throw new Error(d.error_description || 'Google did not return a refresh token');
   setSecret('YOUTUBE_REFRESH_TOKEN', d.refresh_token);
+  kv.set('youtube_reauth', { needed: false, reason: '' });
   token = { value: d.access_token, exp: Date.now() + (d.expires_in - 60) * 1000 };
-  const ch = await api('https://www.googleapis.com/youtube/v3/channels?part=snippet,statistics&mine=true');
+  const ch = await api(`${API}/youtube/v3/channels?part=snippet,statistics&mine=true`);
   const c = ch.items?.[0];
   if (c) kv.set('youtube_channel', { id: c.id, title: c.snippet.title, thumbnail: c.snippet.thumbnails?.default?.url, subscribers: +c.statistics.subscriberCount });
 }
@@ -31,13 +38,21 @@ export async function exchangeCode(code: string, redirectUri: string) {
 export function disconnect() { setSecret('YOUTUBE_REFRESH_TOKEN', null); kv.set('youtube_channel', {}); token = null; }
 
 let token: { value: string; exp: number } | null = null;
+export function __resetToken() { token = null; } // tests only
 async function accessToken() {
   if (token && token.exp > Date.now()) return token.value;
   const refresh = getSecret('YOUTUBE_REFRESH_TOKEN');
-  if (!refresh) throw new Error('YouTube is not connected');
-  const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: getSecret('YOUTUBE_CLIENT_ID') || '', client_secret: getSecret('YOUTUBE_CLIENT_SECRET') || '', refresh_token: refresh, grant_type: 'refresh_token' }) });
+  if (!refresh) throw new JobError('YouTube is not connected', 'auth');
+  const r = await fetch(`${OAUTH}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: getSecret('YOUTUBE_CLIENT_ID') || '', client_secret: getSecret('YOUTUBE_CLIENT_SECRET') || '', refresh_token: refresh, grant_type: 'refresh_token' }) });
   const d = await r.json();
-  if (!r.ok) throw new Error(`Token refresh failed: ${d.error_description || d.error}`);
+  if (!r.ok) {
+    // invalid_grant = revoked/expired refresh token: permanent until the owner reconnects.
+    if (d.error === 'invalid_grant' || r.status === 400 || r.status === 401) {
+      kv.set('youtube_reauth', { needed: true, reason: d.error_description || d.error || `HTTP ${r.status}` });
+      throw new JobError(`YouTube authorization expired (${d.error}) — reconnect the channel`, 'auth');
+    }
+    throw new JobError(`Token refresh failed (${r.status})`, 'transient');
+  }
   token = { value: d.access_token, exp: Date.now() + (d.expires_in - 60) * 1000 };
   return token.value;
 }
@@ -45,40 +60,60 @@ async function accessToken() {
 async function api(url: string, init: RequestInit = {}) {
   const r = await fetch(url, { ...init, headers: { ...(init.headers || {}), Authorization: `Bearer ${await accessToken()}` } });
   const text = await r.text();
-  if (!r.ok) throw new Error(`YouTube API ${r.status}: ${text.slice(0, 300)}`);
+  if (!r.ok) throw apiError(r.status, text);
   return text ? JSON.parse(text) : {};
 }
 
-/** Resumable upload. If publishAt is in the future the video is private and YouTube publishes it at that time. */
-export async function upload(file: string, meta: { title: string; description: string; tags: string[]; publishAt?: string }) {
+function apiError(status: number, text: string) {
+  const msg = `YouTube API ${status}: ${text.slice(0, 300)}`;
+  if (status === 401) return new JobError(msg, 'auth');
+  if (status === 403 && /quota/i.test(text)) return new JobError(`${msg} (daily quota exhausted)`, 'permanent');
+  if (status === 403 || status === 400 || status === 404) return new JobError(msg, 'permanent');
+  return new JobError(msg, 'transient');
+}
+
+/** Start a resumable upload session; the returned URI is persisted so a retry resumes instead of re-uploading. */
+export async function startUpload(size: number, meta: { title: string; description: string; tags: string[]; publishAt?: string | null; privacy: 'private' | 'unlisted' | 'public' }) {
+  // Public videos with a future slot upload private and YouTube publishes them at publishAt.
+  const scheduled = meta.privacy === 'public' && !!meta.publishAt && Date.parse(meta.publishAt) > Date.now() + 15 * 60_000;
+  const privacyStatus = scheduled ? 'private' : meta.privacy;
+  const body = { snippet: { title: meta.title.slice(0, 100), description: meta.description.slice(0, 5000), tags: meta.tags.slice(0, 15), categoryId: '19' }, status: { privacyStatus, ...(scheduled ? { publishAt: new Date(meta.publishAt!).toISOString() } : {}), selfDeclaredMadeForKids: false } };
+  const init = await fetch(`${API}/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status`, { method: 'POST', headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', 'X-Upload-Content-Length': String(size), 'X-Upload-Content-Type': 'video/mp4' }, body: JSON.stringify(body) });
+  if (!init.ok) throw apiError(init.status, `upload init: ${(await init.text()).slice(0, 300)}`);
+  const location = init.headers.get('location');
+  if (!location) throw new JobError('Upload init returned no session URI', 'transient');
+  return { location, requestedPrivacy: privacyStatus, scheduledFor: scheduled ? new Date(meta.publishAt!).toISOString() : null };
+}
+
+/** Upload (or finish) the file for a session. If a previous attempt already completed, returns that video. */
+export async function finishUpload(location: string, file: string) {
   const size = statSync(file).size;
-  const scheduled = meta.publishAt && Date.parse(meta.publishAt) > Date.now() + 15 * 60_000;
-  const body = { snippet: { title: meta.title.slice(0, 100), description: meta.description.slice(0, 5000), tags: meta.tags.slice(0, 15), categoryId: '19' }, status: { privacyStatus: scheduled ? 'private' : 'public', ...(scheduled ? { publishAt: new Date(meta.publishAt!).toISOString() } : {}), selfDeclaredMadeForKids: false } };
-  const init = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', { method: 'POST', headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', 'X-Upload-Content-Length': String(size), 'X-Upload-Content-Type': 'video/mp4' }, body: JSON.stringify(body) });
-  if (!init.ok) throw new Error(`Upload init failed ${init.status}: ${(await init.text()).slice(0, 300)}`);
-  const location = init.headers.get('location')!;
+  // Ask the session for its state first: 200/201 = already complete (lost response on an earlier attempt).
+  const probe = await fetch(location, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}`, 'Content-Length': '0' } });
+  if (probe.status === 200 || probe.status === 201) { const d = await probe.json(); return { videoId: d.id as string, privacyStatus: d.status?.privacyStatus, publishAt: d.status?.publishAt || null, resumed: true }; }
+  if (probe.status === 404 || probe.status === 410) throw new JobError('Upload session expired; a new session will be started', 'transient');
   const put = await fetch(location, { method: 'PUT', headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(size) }, body: readFileSync(file) });
-  const d = await put.json();
-  if (!put.ok || !d.id) throw new Error(`Upload failed ${put.status}: ${JSON.stringify(d).slice(0, 300)}`);
-  return { videoId: d.id as string, privacyStatus: d.status?.privacyStatus, publishAt: d.status?.publishAt || null };
+  const d = await put.json().catch(() => ({}));
+  if (!put.ok || !d.id) throw apiError(put.status || 500, `upload: ${JSON.stringify(d).slice(0, 300)}`);
+  return { videoId: d.id as string, privacyStatus: d.status?.privacyStatus, publishAt: d.status?.publishAt || null, resumed: false };
 }
 
 export async function setThumbnail(videoId: string, jpg: string) {
-  const r = await fetch(`https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${videoId}`, { method: 'POST', headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'image/jpeg' }, body: readFileSync(jpg) });
+  const r = await fetch(`${API}/upload/youtube/v3/thumbnails/set?videoId=${videoId}`, { method: 'POST', headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'image/jpeg' }, body: readFileSync(jpg) });
   return r.ok ? null : `Thumbnail not set (${r.status}) — custom thumbnails need a verified channel`;
 }
 
 /** Reconcile: confirm a video exists and read its real status + statistics. */
 export async function videos(ids: string[]) {
   if (!ids.length) return [];
-  const d = await api(`https://www.googleapis.com/youtube/v3/videos?part=status,statistics,snippet,contentDetails&id=${ids.join(',')}`);
+  const d = await api(`${API}/youtube/v3/videos?part=status,statistics,snippet,contentDetails&id=${ids.join(',')}`);
   return (d.items || []).map((v: any) => ({ id: v.id, title: v.snippet.title, publishedAt: v.snippet.publishedAt, privacyStatus: v.status.privacyStatus, uploadStatus: v.status.uploadStatus, publishAt: v.status.publishAt || null, views: +(v.statistics.viewCount || 0), likes: +(v.statistics.likeCount || 0), comments: +(v.statistics.commentCount || 0), thumbnail: v.snippet.thumbnails?.high?.url }));
 }
 
 /** Per-video retention & subscriber conversion via YouTube Analytics API. */
 export async function analytics(ids: string[], since: string) {
   if (!ids.length) return [];
-  const q = new URLSearchParams({ ids: 'channel==MINE', startDate: since.slice(0, 10), endDate: new Date().toISOString().slice(0, 10), metrics: 'views,averageViewDuration,averageViewPercentage,subscribersGained', dimensions: 'video', filters: `video==${ids.join(',')}` });
-  const d = await api(`https://youtubeanalytics.googleapis.com/v2/reports?${q}`);
-  return (d.rows || []).map((r: any[]) => ({ id: r[0], views: r[1], avgViewDuration: r[2], avgViewPercentage: r[3], subscribersGained: r[4] }));
+  const q = new URLSearchParams({ ids: 'channel==MINE', startDate: since.slice(0, 10), endDate: new Date().toISOString().slice(0, 10), metrics: 'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,subscribersLost', dimensions: 'video', filters: `video==${ids.join(',')}` });
+  const d = await api(`${ANALYTICS}/v2/reports?${q}`);
+  return (d.rows || []).map((r: any[]) => ({ id: r[0], analyticsViews: r[1], watchMinutes: r[2], avgViewDuration: r[3], avgViewPercentage: r[4], subscribersGained: r[5], subscribersLost: r[6] }));
 }

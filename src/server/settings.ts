@@ -34,6 +34,9 @@ export const DEFAULT_SETTINGS = {
   },
   pronunciations: { 'Patek Philippe': 'Pah-tek Fill-eep', 'Hermès': 'Air-mez', 'Porsche': 'Por-shuh', 'Lamborghini': 'Lam-bor-ghee-nee' } as Record<string, string>,
   notifications: { native: true, onFailure: true, onPublish: true, onApproval: true },
+  // Publication is a dry run until the owner explicitly authorizes live uploads.
+  publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null },
+  qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4 },
 };
 export type Settings = typeof DEFAULT_SETTINGS;
 
@@ -63,6 +66,14 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
     if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${key} must be between ${min} and ${max}`);
     (r as any)[key] = v;
   }
+  const pb = cur.publishing;
+  if (!['dry_run', 'live'].includes(pb.mode) || !['private', 'unlisted', 'public'].includes(pb.privacy)) throw new Error('Invalid publishing settings');
+  if (patch.publishing && 'mode' in patch.publishing) {
+    if (pb.mode === 'live' && patch.publishing.confirm !== 'AUTHORIZE LIVE UPLOADS') throw new Error('Live uploads need explicit authorization');
+    pb.authorizedAt = pb.mode === 'live' ? new Date().toISOString() : null;
+    pb.authorizedBy = pb.mode === 'live' ? 'owner (settings)' : null;
+  }
+  delete pb.confirm;
   kv.set('settings', cur);
   events.log('info', 'settings', `Settings updated: ${Object.keys(patch).join(', ')}`, undefined, patch.runner ? { runner: patch.runner } : undefined);
   return getSettings();

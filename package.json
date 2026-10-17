@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit -p .",
     "lint": "eslint src",
     "app:build": "tauri build --bundles app",
-    "app:dmg": "tauri build --bundles app,dmg"
+    "app:dmg": "tauri build --bundles app,dmg",
+    "test": "npm run build:server && esbuild tests/*.ts --bundle --platform=node --target=node22 --format=cjs --outdir=server-dist/tests --out-extension:.js=.cjs --log-level=warning && node --test --test-concurrency=1 'server-dist/tests/*.test.cjs'"
   },
   "dependencies": {
     "@tailwindcss/postcss": "^4.3.3",

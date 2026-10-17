@@ -53,6 +53,7 @@ export async function defects(file: string) {
 }
 
 export function voices(): { name: string; locale: string }[] {
+  if (process.platform !== 'darwin') return [{ name: 'espeak-ng en-us', locale: 'en_US' }];
   try {
     return execFileSync('say', ['-v', '?']).toString().split('\n').map(l => l.match(/^(.+?)\s{2,}([a-z]{2}_[A-Z]{2})/)).filter(Boolean)
       .map(m => ({ name: m![1].trim(), locale: m![2] })).filter(v => v.locale.startsWith('en_'));
@@ -64,7 +65,8 @@ export async function narrate(text: string, out: string, voice: string, rate: nu
   const aiff = out.replace(/\.\w+$/, '.aiff');
   const txt = out.replace(/\.\w+$/, '.txt');
   writeFileSync(txt, text);
-  await run('say', ['-v', voice, '-r', String(rate), '-o', aiff, '-f', txt]);
+  if (process.platform === 'darwin') await run('say', ['-v', voice, '-r', String(rate), '-o', aiff, '-f', txt]);
+  else await run('espeak-ng', ['-v', 'en-us', '-s', String(Math.round(rate * 0.95)), '-w', aiff, '-f', txt]); // cloud/Linux fallback: lower quality voice
   await run('ffmpeg', ['-hide_banner', '-y', '-i', aiff, '-af', `loudnorm=I=${targetLufs}:TP=-1.5:LRA=11,aresample=48000`, '-ac', '2', '-c:a', 'aac', '-b:a', '192k', out]);
   return out;
 }
@@ -92,5 +94,5 @@ export async function renderTextCards(cards: TextCard[], specPath: string) {
 
 export async function tools() {
   const ver = async (cmd: string, args: string[]) => { try { return (await run(cmd, args, { timeoutMs: 5000 })).stdout.split('\n')[0]; } catch { return null; } };
-  return { ffmpeg: await ver('ffmpeg', ['-version']), ffprobe: await ver('ffprobe', ['-version']), say: voices().length > 0, textRenderer: !!(await textcards()) };
+  return { ffmpeg: await ver('ffmpeg', ['-version']), ffprobe: await ver('ffprobe', ['-version']), say: voices().length > 0, tts: process.platform === 'darwin' ? 'macOS say' : 'espeak-ng', textRenderer: !!(await textcards()) };
 }

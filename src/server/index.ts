@@ -4,13 +4,13 @@ import path from 'node:path';
 import os from 'node:os';
 import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { docs, jobs, events, kv, uid, DATA_DIR, MEDIA_DIR, backup } from './db';
+import { docs, jobs, events, kv, uid, DATA_DIR, MEDIA_DIR, backup, scheduleRestore, ErrorClass } from './db';
 import { getSettings, updateSettings } from './settings';
 import { getSecret, setSecret, secretStatus, SECRET_KEYS } from './secrets';
 import { llmStatus, monthSpend } from './llm';
 import { tools, voices, narrate, probe, run } from './media';
 import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, currentScript } from './pipeline';
-import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE } from './runner';
+import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage } from './runner';
 import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
 import { applyPronunciations, analyzeScript, tokens } from './text';
 
@@ -19,6 +19,19 @@ const PORT = Number(process.env.LV_PORT || 3199);
 const HOST = process.env.LV_HOST || '127.0.0.1';
 const UI_DIR = process.env.LV_UI_DIR || path.join(process.cwd(), 'out');
 const DEV_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'];
+
+// Exposed deployments (cloud coordinator) require an admin token; loopback-only desktop use does not.
+const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
+const ADMIN = process.env.LV_ADMIN_TOKEN || '';
+if (!LOOPBACK && ADMIN.length < 24) { console.error('LV_FATAL Refusing to listen on a public interface without LV_ADMIN_TOKEN (24+ chars)'); process.exit(1); }
+app.use((req, res, next) => {
+  if (LOOPBACK || req.path === '/api/health' || req.path.startsWith('/api/worker/') || req.path === '/api/youtube/callback') return next();
+  const [type, val] = String(req.headers.authorization || '').split(' ');
+  const ok = (type === 'Bearer' && val === ADMIN) || (type === 'Basic' && Buffer.from(val || '', 'base64').toString().split(':').slice(1).join(':') === ADMIN);
+  if (ok) return next();
+  res.setHeader('WWW-Authenticate', 'Basic realm="Luxury Vault"');
+  res.status(401).json({ error: 'Authentication required' });
+});
 
 // CSRF guard: browsers attach Origin to cross-site requests; only our own origin (or the dev server) may mutate.
 app.use((req, res, next) => {
@@ -47,7 +60,7 @@ const P = (req: Request, k: string) => String(req.params[k]);
 let toolCache: any = null;
 const getTools = async () => (toolCache ??= await tools());
 
-const slim = (x: any) => ({ id: x.id, title: x.package?.title || x.title, status: x.status, category: x.category, slot: x.slot, score: x.score, stage: nextStage(x), thumbnail: x.package?.thumbnail || x.research?.sources?.find((s: any) => s.image)?.image || null, publication: x.publication, blockedReason: x.blockedReason, qc: x.qc?.[0] ? { verdict: x.qc[0].verdict, score: x.qc[0].score } : null, updatedAt: x.updatedAt, createdAt: x.createdAt });
+const slim = (x: any) => ({ id: x.id, title: x.package?.title || x.title, status: x.status, phase: phase(x, jobs.list({ storyId: x.id, limit: 1 })[0]), category: x.category, slot: x.slot, score: x.score, stage: nextStage(x), thumbnail: x.package?.thumbnail || x.research?.sources?.find((s: any) => s.image)?.image || null, publication: x.publication, blockedReason: x.blockedReason, qc: x.qc?.[0] ? { verdict: x.qc[0].verdict, score: x.qc[0].score } : null, updatedAt: x.updatedAt, createdAt: x.createdAt });
 
 app.get('/api/health', h(() => ({ ok: true, app: 'luxury-vault', pid: process.pid, dataDir: DATA_DIR })));
 
@@ -58,7 +71,7 @@ app.get('/api/overview', h(async () => {
   const today = new Date().toISOString().slice(0, 10);
   return {
     runner: { state: s.runner.state, nextSlot: upcomingSlots()[0] || null, approval: s.runner.approval },
-    counts: Object.fromEntries(['idea', 'in_production', 'awaiting_approval', 'approved', 'blocked', 'published'].map(k => [k, all.filter(x => x.status === k).length])),
+    counts: Object.fromEntries(['idea', 'in_production', 'awaiting_approval', 'approved', 'blocked', 'published', 'uploaded', 'dry_run'].map(k => [k, all.filter(x => x.status === k).length])),
     rendersToday: allJobs.filter(j => j.kind === 'render' && j.status === 'done' && j.finished_at?.startsWith(today)).length,
     queue: { queued: allJobs.filter(j => j.status === 'queued').length, running: allJobs.filter(j => j.status === 'running').length, failed24h: allJobs.filter(j => j.status === 'failed' && Date.now() - Date.parse(j.finished_at || j.created_at) < 864e5).length },
     pipeline: STAGES.map(st => ({ stage: st, count: all.filter(x => x.status === 'in_production' && nextStage(x) === st).length })),
@@ -67,7 +80,7 @@ app.get('/api/overview', h(async () => {
     recentPublished: all.filter(x => x.status === 'published').slice(0, 4).map(slim),
     activity: events.list({ limit: 12 }),
     workers: docs.list('worker').map(w => ({ ...w, stale: Date.now() - Date.parse(w.lastSeen) > 60_000 })),
-    system: { llm: await llmStatus(), youtube: youtubeStatus(), tools: await getTools(), spendMonthUsd: +monthSpend().toFixed(2), budgetUsd: s.runner.monthlyBudgetUsd, pexels: !!getSecret('PEXELS_API_KEY') },
+    system: { llm: await llmStatus(), youtube: youtubeStatus(), tools: await getTools(), spendMonthUsd: +monthSpend().toFixed(2), budgetUsd: s.runner.monthlyBudgetUsd, pexels: !!getSecret('PEXELS_API_KEY'), publishMode: s.publishing.mode },
   };
 }));
 
@@ -100,6 +113,11 @@ app.post('/api/backup', h(() => {
   backup(file);
   events.log('success', 'ops', `Backup written: ${path.basename(file)}`);
   return { file, bytes: statSync(file).size };
+}));
+app.post('/api/backups/restore', h(req => {
+  const file = scheduleRestore(String(req.body.file || ''));
+  events.log('warn', 'ops', `Restore scheduled from ${path.basename(file)} — applied on next launch`);
+  return { scheduled: true, file: path.basename(file), note: 'Quit and reopen Luxury Vault to apply the restore. The current database is kept as a pre-restore backup.' };
 }));
 app.get('/api/backups', h(() => {
   const dir = path.join(DATA_DIR, 'backups');
@@ -221,7 +239,8 @@ app.post('/api/stories/:id/action', h(async req => {
     }
     case 'publish_now': {
       if (st.status !== 'approved') throw new Error('Approve the video first');
-      if (!youtubeStatus().connected) throw new Error('Connect YouTube first (Cloud & Local Workers → Integrations)');
+      if (getSettings().publishing.mode === 'live' && !youtubeStatus().connected) throw new Error('Connect YouTube first (Cloud & Local Workers → Integrations)');
+      if (!st.qc?.[0]?.verdict?.startsWith('PASS') || st.qc[0].renderVersion !== st.renders?.[0]?.version) throw new Error('No passing QC report for the current render');
       if (!st.slot) docs.put('story', { id: st.id, slot: new Date().toISOString() });
       if (!jobs.enqueue(st.id, 'publish', { target: 'local' })) throw new Error('Publish already in progress');
       log('Publish requested'); break;
@@ -259,9 +278,26 @@ app.post('/api/stories/:id/footage/select', h(req => {
   const c = st.footage.candidates.find((x: any) => x.id === candidateId);
   if (candidateId && !c) throw notFound('Candidate');
   if (c && c.rights !== 'cleared') throw new Error(`Cannot use footage with rights status “${c.rights}”`);
+  if (c?.rejected) throw new Error(`Candidate was rejected: ${c.rejectReason}`);
   const selection = { ...st.footage.selection, [section]: candidateId || null };
   docs.put('story', { id: st.id, footage: { ...st.footage, selection, missing: Object.entries(selection).filter(([, v]) => !v).map(([k]) => +k) } });
   events.log('info', 'footage', `Scene ${+section + 1} footage → ${c?.title || 'brand background'}`, st.id);
+  return invalidateFrom(docs.get('story', st.id)!, 'render');
+}));
+app.post('/api/stories/:id/footage/candidate', h(req => {
+  const st = story(P(req, 'id'));
+  const { candidateId, reject, reason, clipStart } = req.body;
+  if (!st.footage) throw new Error('Run footage search first');
+  const c = st.footage.candidates.find((x: any) => x.id === candidateId);
+  if (!c) throw notFound('Candidate');
+  const patch: any = {};
+  if (reject !== undefined) Object.assign(patch, reject ? { rejected: true, rejectReason: String(reason || 'Rejected by editor').slice(0, 200), rejectedBy: 'user' } : { rejected: false, rejectReason: null, rejectedBy: null });
+  if (clipStart !== undefined) { const v = Number(clipStart); if (!Number.isFinite(v) || v < 0 || (c.duration && v > c.duration - 1)) throw new Error('Clip start outside the clip'); patch.clipStart = +v.toFixed(1); }
+  const candidates = st.footage.candidates.map((x: any) => x.id === candidateId ? { ...x, ...patch } : x);
+  const selection = { ...st.footage.selection };
+  if (patch.rejected) for (const k of Object.keys(selection)) if (selection[k] === candidateId) selection[k] = null;
+  docs.put('story', { id: st.id, footage: { ...st.footage, candidates, selection, missing: Object.entries(selection).filter(([, v]) => !v).map(([k]) => +k) } });
+  events.log('info', 'footage', patch.rejected ? `Rejected “${c.title}”: ${patch.rejectReason}` : clipStart !== undefined ? `Clip start for “${c.title}” set to ${patch.clipStart}s` : `Restored “${c.title}”`, st.id);
   return invalidateFrom(docs.get('story', st.id)!, 'render');
 }));
 app.post('/api/stories/:id/package', h(req => {
@@ -360,7 +396,52 @@ const workerAuth = (req: Request) => {
   if (!t || req.headers.authorization !== `Bearer ${t}`) throw Object.assign(new Error('Invalid worker token'), { status: 401 });
 };
 app.post('/api/worker/heartbeat', h(req => { workerAuth(req); const { id, name, capabilities, load } = req.body; if (!id) throw new Error('id required'); return docs.put('worker', { id, name: name || id, type: 'remote', status: 'online', capabilities, load, lastSeen: new Date().toISOString() }); }));
-// Remote job claiming is intentionally not exposed yet: remote workers need shared media storage (Phase 2).
+// Remote worker protocol. Every call is token-authenticated; a job is owned by exactly one worker
+// under a renewable 5-minute lease, and progress/complete/fail from a non-owner are refused (409).
+const REMOTE_KINDS: Record<string, string[]> = { cloud: ['discover', 'research', 'script', 'package'], local: ['voice', 'footage', 'render', 'qc', 'publish', 'discover', 'research', 'script', 'package'] };
+const STAGE_OUTPUT: Record<string, string> = { research: 'research', script: 'scripts', package: 'package' };
+app.post('/api/worker/claim', h(req => {
+  workerAuth(req);
+  const { id, capabilities = [], target = 'cloud' } = req.body;
+  if (!id || !['cloud', 'local'].includes(target)) throw new Error('id and target (cloud|local) required');
+  if (target === 'cloud' && !getSettings().runner.useCloud) return { job: null, reason: 'Cloud execution disabled in runner settings' };
+  const kinds = (capabilities as string[]).filter(k => REMOTE_KINDS[target].includes(k));
+  const job = jobs.claim(id, kinds, target);
+  if (job) events.log('info', 'workers', `${id} claimed ${job.kind}`, job.story_id === '_system' ? undefined : job.story_id);
+  return { job, story: job && job.story_id !== '_system' ? docs.get('story', job.story_id) : null, leaseSeconds: 300 };
+}));
+const owned = (req: Request) => {
+  workerAuth(req);
+  const j = jobs.get(String(req.body.jobId));
+  if (!j || j.status !== 'running' || j.worker !== req.body.id) throw Object.assign(new Error('Job not held by this worker (lease lost or job reassigned)'), { status: 409 });
+  return j;
+};
+app.post('/api/worker/progress', h(req => { const j = owned(req); jobs.progress(j.id, Number(req.body.progress) || 0, req.body.detail, req.body.id); return { ok: true, leaseSeconds: 300 }; }));
+app.post('/api/worker/fail', h(req => {
+  const j = owned(req);
+  const cls = (['transient', 'permanent', 'auth', 'rights', 'quality'].includes(req.body.errorClass) ? req.body.errorClass : 'transient') as ErrorClass;
+  const outcome = jobs.fail(j.id, String(req.body.error || 'unknown error'), cls, req.body.id);
+  events.log(outcome === 'requeued' ? 'warn' : 'error', j.kind, `${req.body.id}: ${j.kind} ${outcome} [${cls}]: ${req.body.error}`, j.story_id === '_system' ? undefined : j.story_id);
+  return { outcome };
+}));
+app.post('/api/worker/complete', h(req => {
+  const j = owned(req);
+  const key = STAGE_OUTPUT[j.kind];
+  if (j.story_id !== '_system') {
+    if (!key) throw new Error(`${j.kind} results cannot be submitted remotely (media stages need the media store)`);
+    const out = req.body.output;
+    if (!out || typeof out !== 'object') throw new Error('output required');
+    if (j.kind === 'script' && !(Array.isArray(out.sections) && out.hook)) throw new Error('script output needs hook and sections');
+    if (j.kind === 'research' && !Array.isArray(out.claims)) throw new Error('research output needs claims');
+    const st = story(j.story_id);
+    if (j.kind === 'script') { const version = (st.scripts?.length || 0) + 1; docs.put('story', { id: st.id, scripts: [...(st.scripts || []), { ...out, version, author: `worker:${req.body.id}`, at: new Date().toISOString() }], scriptVersion: version }); }
+    else docs.put('story', { id: st.id, [key]: out });
+  }
+  if (!jobs.finish(j.id, req.body.id)) throw Object.assign(new Error('Lease lost before completion'), { status: 409 });
+  if (j.story_id !== '_system') afterStage(j.story_id, j.kind as any);
+  events.log('success', j.kind, `${req.body.id} completed ${j.kind}`, j.story_id === '_system' ? undefined : j.story_id);
+  return { ok: true };
+}));
 
 // ---------------------------------------------------------------- YouTube
 const redirectUri = (req: Request) => `http://${req.headers.host}/api/youtube/callback`;
@@ -394,7 +475,9 @@ app.post('/api/youtube/sync', h(async () => {
   for (const s of pub) {
     const v = vids.find(x => x.id === s.publication.videoId);
     const a = an.find(x => x.id === s.publication.videoId);
-    docs.put('story', { id: s.id, publication: { ...s.publication, reconciled: !!v, missingOnYouTube: !v, privacyStatus: v?.privacyStatus, publishedAt: v?.publishedAt }, stats: v ? { ...v, ...(a || {}), syncedAt: new Date().toISOString() } : s.stats, statsHistory: [...(s.statsHistory || []), ...(v ? [{ at: new Date().toISOString(), views: v.views, likes: v.likes }] : [])].slice(-60) });
+    // Only YouTube's own report can move a video to "published".
+    const pubStatus = !v ? s.publication.status : v.privacyStatus === 'public' ? 'published_public' : v.publishAt ? 'scheduled_youtube' : v.privacyStatus === 'unlisted' ? 'uploaded_unlisted' : 'uploaded_private';
+    docs.put('story', { id: s.id, ...(v ? { status: pubStatus === 'published_public' ? 'published' : 'uploaded' } : {}), publication: { ...s.publication, status: pubStatus, reconciled: !!v, missingOnYouTube: !v, privacyStatus: v?.privacyStatus, publishedAt: v?.publishedAt, publishAt: v?.publishAt ?? s.publication.publishAt }, stats: v ? { ...v, ...(a || {}), syncedAt: new Date().toISOString() } : s.stats, statsHistory: [...(s.statsHistory || []), ...(v ? [{ at: new Date().toISOString(), views: v.views, likes: v.likes }] : [])].slice(-60) });
     if (!v) events.log('error', 'youtube', 'Reconciliation: video not found on YouTube', s.id);
   }
   events.log('info', 'youtube', `Synced ${vids.length}/${ids.length} videos${anError ? ' (analytics unavailable)' : ''}`);

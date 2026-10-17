@@ -2,7 +2,7 @@
 // Documents (stories, assets, publications, ...) are JSON rows; jobs get real
 // columns so claiming is a single atomic UPDATE.
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, existsSync, readFileSync, copyFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -10,7 +10,33 @@ export const DATA_DIR = path.resolve(process.env.LV_DATA_DIR || path.join(proces
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 mkdirSync(MEDIA_DIR, { recursive: true });
 
-const sql = new DatabaseSync(path.join(DATA_DIR, 'vault.db'));
+const DB_FILE = path.join(DATA_DIR, 'vault.db');
+const RESTORE_MARKER = path.join(DATA_DIR, 'restore-pending');
+
+// A restore is applied at startup, before the database is opened, so no live
+// connection ever sees a half-replaced file. The current DB is kept as a safety copy.
+if (existsSync(RESTORE_MARKER)) {
+  const src = readFileSync(RESTORE_MARKER, 'utf8').trim();
+  if (existsSync(src)) {
+    if (existsSync(DB_FILE)) copyFileSync(DB_FILE, path.join(DATA_DIR, 'backups', `pre-restore-${Date.now()}.db`));
+    for (const f of [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`]) rmSync(f, { force: true });
+    copyFileSync(src, DB_FILE);
+    console.error(`[db] Restored database from ${src}`);
+  }
+  rmSync(RESTORE_MARKER, { force: true });
+}
+
+/** Schedule a restore for the next start. `file` must be a backup inside DATA_DIR/backups. */
+export function scheduleRestore(file: string) {
+  const dir = path.join(DATA_DIR, 'backups');
+  const abs = path.resolve(dir, path.basename(file));
+  if (!existsSync(abs) || !abs.endsWith('.db')) throw new Error('Backup not found');
+  writeFileSync(RESTORE_MARKER, abs);
+  return abs;
+}
+
+mkdirSync(path.join(DATA_DIR, 'backups'), { recursive: true });
+const sql = new DatabaseSync(DB_FILE);
 sql.exec(`
 PRAGMA journal_mode=WAL;
 PRAGMA busy_timeout=5000;
@@ -33,6 +59,36 @@ CREATE TABLE IF NOT EXISTS events (
   scope TEXT NOT NULL, story_id TEXT, message TEXT NOT NULL, data TEXT);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 `);
+// Migrations (additive only).
+const jobCols = (sql.prepare('PRAGMA table_info(jobs)').all() as any[]).map(c => c.name);
+if (!jobCols.includes('error_class')) sql.exec(`ALTER TABLE jobs ADD COLUMN error_class TEXT`);
+if (!jobCols.includes('lease_until')) sql.exec(`ALTER TABLE jobs ADD COLUMN lease_until TEXT`);
+
+/** Strip credentials from anything that is persisted or logged. */
+export function redact(s: string) {
+  return String(s)
+    .replace(/\b(key|token|secret|client_secret|access_token|refresh_token|code|password)=([^&\s"']+)/gi, '$1=[redacted]')
+    .replace(/("(?:access_token|refresh_token|client_secret|id_token)"\s*:\s*")[^"]+"/gi, '$1[redacted]"')
+    .replace(/Bearer\s+[\w\-.~+/]+=*/g, 'Bearer [redacted]')
+    .replace(/\bya29\.[\w\-]+/g, '[redacted]')
+    .replace(/\bsk-[A-Za-z0-9_-]{10,}/g, '[redacted]')
+    .replace(/\bAIza[\w-]{30,}/g, '[redacted]');
+}
+
+/** Error classes drive retry policy: only transient errors are retried. */
+export type ErrorClass = 'transient' | 'permanent' | 'auth' | 'rights' | 'quality';
+export class JobError extends Error {
+  constructor(message: string, public errorClass: ErrorClass) { super(message); }
+}
+export function classify(e: any): ErrorClass {
+  if (e instanceof JobError) return e.errorClass;
+  const m = String(e?.message || e);
+  if (/invalid_grant|unauthori[sz]ed|\b401\b|not connected|reconnect|insufficient.*scope/i.test(m)) return 'auth';
+  if (/rights|licen[sc]e/i.test(m)) return 'rights';
+  if (/ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|timed out|\b(429|500|502|503|504)\b|unreachable|socket/i.test(m)) return 'transient';
+  if (/not approved|No verified claims|not configured|Nothing to publish|budget reached|no longer exists|invalid json|incomplete/i.test(m)) return 'permanent';
+  return 'transient';
+}
 
 const now = () => new Date().toISOString();
 export const uid = () => randomUUID().slice(0, 8);
@@ -74,7 +130,7 @@ export const docs = {
 export type Job = {
   id: string; story_id: string; kind: string; status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   attempts: number; max_attempts: number; progress: number; worker: string | null; target: string;
-  error: string | null; detail: string | null; not_before: string | null; created_at: string;
+  error: string | null; error_class: ErrorClass | null; lease_until: string | null; detail: string | null; not_before: string | null; created_at: string;
   started_at: string | null; finished_at: string | null; heartbeat_at: string | null;
 };
 
@@ -97,27 +153,37 @@ export const jobs = {
   claim(worker: string, kinds: string[], target: 'local' | 'cloud'): Job | null {
     if (!kinds.length) return null;
     const ph = kinds.map(() => '?').join(',');
-    const r = sql.prepare(`UPDATE jobs SET status='running', worker=?, attempts=attempts+1, started_at=?, heartbeat_at=?, error=NULL, progress=0
+    const lease = new Date(Date.now() + 5 * 60_000).toISOString();
+    const r = sql.prepare(`UPDATE jobs SET status='running', worker=?, attempts=attempts+1, started_at=?, heartbeat_at=?, lease_until=?, error=NULL, error_class=NULL, progress=0
       WHERE id=(SELECT id FROM jobs WHERE status='queued' AND kind IN (${ph}) AND target IN ('any', ?)
         AND (not_before IS NULL OR not_before<=?) ORDER BY created_at LIMIT 1) RETURNING *`)
-      .get(worker, now(), now(), ...kinds, target, now());
+      .get(worker, now(), now(), lease, ...kinds, target, now());
     return (r as Job) || null;
   },
-  progress(id: string, progress: number, detail?: string) {
-    sql.prepare(`UPDATE jobs SET progress=?, detail=COALESCE(?,detail), heartbeat_at=? WHERE id=? AND status='running'`).run(Math.round(progress), detail ?? null, now(), id);
+  /** Progress also renews the lease. Returns false if the caller no longer owns the job. */
+  progress(id: string, progress: number, detail?: string, worker?: string) {
+    const lease = new Date(Date.now() + 5 * 60_000).toISOString();
+    return sql.prepare(`UPDATE jobs SET progress=?, detail=COALESCE(?,detail), heartbeat_at=?, lease_until=? WHERE id=? AND status='running' AND (? IS NULL OR worker=?)`)
+      .run(Math.round(progress), detail ?? null, now(), lease, id, worker ?? null, worker ?? null).changes > 0;
   },
   finish(id: string, worker: string) {
-    return sql.prepare(`UPDATE jobs SET status='done', progress=100, finished_at=? WHERE id=? AND status='running' AND worker=?`).run(now(), id, worker).changes > 0;
+    return sql.prepare(`UPDATE jobs SET status='done', progress=100, finished_at=?, lease_until=NULL WHERE id=? AND status='running' AND worker=?`).run(now(), id, worker).changes > 0;
   },
-  /** Fail; requeue with backoff if attempts remain. */
-  fail(id: string, error: string, retryable = true) {
-    const j = this.get(id); if (!j || j.status !== 'running') return;
-    if (retryable && j.attempts < j.max_attempts) {
+  /** After a restart, jobs this worker held cannot still be running: requeue them. */
+  requeueWorker(worker: string) {
+    return sql.prepare(`UPDATE jobs SET status='queued', worker=NULL, lease_until=NULL, error='recovered after restart' WHERE status='running' AND worker=?`).run(worker).changes as number;
+  },
+  /** Fail; only transient errors are requeued (exponential backoff) while attempts remain. */
+  fail(id: string, error: string, errorClass: ErrorClass = 'transient', worker?: string) {
+    const j = this.get(id); if (!j || j.status !== 'running' || (worker && j.worker !== worker)) return null;
+    const msg = redact(error).slice(0, 2000);
+    if (errorClass === 'transient' && j.attempts < j.max_attempts) {
       const backoff = new Date(Date.now() + 30_000 * 2 ** (j.attempts - 1)).toISOString();
-      sql.prepare(`UPDATE jobs SET status='queued', worker=NULL, error=?, not_before=? WHERE id=?`).run(error, backoff, id);
-    } else {
-      sql.prepare(`UPDATE jobs SET status='failed', error=?, finished_at=? WHERE id=?`).run(error, now(), id);
+      sql.prepare(`UPDATE jobs SET status='queued', worker=NULL, error=?, error_class=?, not_before=?, lease_until=NULL WHERE id=?`).run(msg, errorClass, backoff, id);
+      return 'requeued';
     }
+    sql.prepare(`UPDATE jobs SET status='failed', error=?, error_class=?, finished_at=?, lease_until=NULL WHERE id=?`).run(msg, errorClass, now(), id);
+    return 'failed';
   },
   retry(id: string) {
     // a failed job becomes live again only if no other live job exists for that stage
@@ -129,14 +195,15 @@ export const jobs = {
   /** Requeue running jobs whose worker stopped heartbeating (offline recovery). */
   reapStale(ms: number) {
     const cutoff = new Date(Date.now() - ms).toISOString();
-    return sql.prepare(`UPDATE jobs SET status='queued', worker=NULL, error='worker heartbeat lost; requeued' WHERE status='running' AND heartbeat_at<?`).run(cutoff).changes as number;
+    return sql.prepare(`UPDATE jobs SET status='queued', worker=NULL, lease_until=NULL, error='worker lease expired; requeued' WHERE status='running' AND (lease_until<? OR (lease_until IS NULL AND heartbeat_at<?))`).run(now(), cutoff).changes as number;
   },
 };
 
 export const events = {
   log(level: 'info' | 'warn' | 'error' | 'success', scope: string, message: string, storyId?: string, data?: any) {
+    message = redact(message);
     sql.prepare('INSERT INTO events(at,level,scope,story_id,message,data) VALUES(?,?,?,?,?,?)')
-      .run(now(), level, scope, storyId ?? null, message, data ? JSON.stringify(data) : null);
+      .run(now(), level, scope, storyId ?? null, message, data ? redact(JSON.stringify(data)) : null);
     if (level === 'error' || level === 'warn') console.warn(`[${scope}] ${message}`);
   },
   list(opts: { storyId?: string; scope?: string; limit?: number; level?: string } = {}) {
