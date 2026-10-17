@@ -64,7 +64,8 @@ export function channelSummary(days = 28) {
   if (!d) return { ...base, synced: false };
   const col = (n: string) => d.columns.indexOf(n);
   const cutoff = iso(Date.now() - days * DAY), prevCut = iso(Date.now() - 2 * days * DAY);
-  const cur = d.rows.filter((r: any[]) => r[0] > cutoff), prev = d.rows.filter((r: any[]) => r[0] > prevCut && r[0] <= cutoff);
+  // Period = the last N full days (today is excluded by YouTube's data delay); previous = the N days before that.
+  const cur = d.rows.filter((r: any[]) => r[0] >= cutoff), prev = d.rows.filter((r: any[]) => r[0] >= prevCut && r[0] < cutoff);
   const metric = (name: string) => ({ value: sum(cur, col(name)), previous: prev.length ? sum(prev, col(name)) : null });
   const wavg = (rows: any[][]) => { const v = sum(rows, col('views')); return v ? rows.reduce((a, r) => a + r[col('averageViewDuration')] * r[col('views')], 0) / v : null; };
   return {
