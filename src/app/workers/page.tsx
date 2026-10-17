@@ -1,4 +1,5 @@
 'use client';
+import { Readiness } from '@/components/Readiness';
 import { useState } from 'react';
 import { Cpu, Cloud, HardDrive, MonitorPlay as Youtube, KeyRound, Database, Activity, Download, Copy } from 'lucide-react';
 import { api, useApi, fmt, STAGE_LABEL, API_BASE } from "@/lib/api";
@@ -9,6 +10,7 @@ export default function WorkersPage() {
   const [tab, setTab] = useState<'workers' | 'integrations' | 'diagnostics'>('workers');
   return (
     <Page title="Cloud & Local Workers" subtitle="Where work runs, which providers are connected, and the health of every dependency.">
+      <div className="mb-6"><Readiness /></div>
       <Tabs value={tab} onChange={setTab} tabs={[{ id: 'workers', label: 'Workers' }, { id: 'integrations', label: 'Integrations' }, { id: 'diagnostics', label: 'Diagnostics & backup' }]} />
       {tab === 'workers' && <Workers />}
       {tab === 'integrations' && <Integrations />}

@@ -1,6 +1,6 @@
 'use client';
 import Link from 'next/link';
-import { Bot, Clock, Layers, PlaySquare, ChevronRight, Plus, Compass, AlertTriangle, CheckCircle2, Info, XCircle } from 'lucide-react';
+import { Bot, Clock, Layers, PlaySquare, ChevronRight, Plus, Compass, AlertTriangle, CheckCircle2, Info, XCircle, TrendingUp } from 'lucide-react';
 import { api, useApi, fmt, STAGE_LABEL } from '@/lib/api';
 import { Card, Thumb, Dot, Badge, StatusBadge, ActionButton, Async, Progress, Empty } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -21,11 +21,18 @@ export default function Dashboard() {
             <div className="relative px-6 pt-6 pb-5">
               <h1 className="font-display text-[34px] leading-none">{greet()}, <span className="gold-text">Luxury Vault</span></h1>
               <p className="text-ink-2 mt-2">Here’s what’s happening with your content today.</p>
-              <div className="grid grid-cols-4 gap-3 mt-5">
+              <div className="flex flex-wrap gap-2 mt-3 text-[11.5px]">
+                <Badge tone={d.system.publishMode === 'live' ? 'ok' : 'rose'}>{d.system.publishMode === 'live' ? 'Live uploads' : 'Dry run — nothing is uploaded'}</Badge>
+                <Badge tone="silver">Visibility {d.system.privacy}</Badge><Badge tone="silver">Max {d.system.maxUploadsPerDay} uploads/day</Badge>
+                {d.readiness.blockers > 0 && <Link href="/workers#readiness"><Badge tone="bad">{d.readiness.blockers} setup blocker(s)</Badge></Link>}
+                {d.notifications.unread > 0 && <Badge tone="info">{d.notifications.unread} unread alert(s)</Badge>}
+              </div>
+              <div className="grid grid-cols-5 gap-3 mt-4">
                 <HeroStat icon={<Layers className="w-4 h-4" />} label="Today’s production" value={d.rendersToday} sub={`${d.counts.in_production} in production`} href="/render" />
                 <HeroStat icon={<Bot className="w-4 h-4" />} label="Channel Runner" value={<span className="flex items-center gap-2 text-[20px] capitalize"><Dot tone={d.runner.state === 'running' ? 'ok' : d.runner.state === 'paused' ? 'warn' : 'bad'} pulse={d.runner.state === 'running'} />{d.runner.state}</span>} sub={d.runner.nextSlot ? `Next slot ${fmt.until(d.runner.nextSlot)}` : 'No upcoming slots'} href="/runner" />
                 <HeroStat icon={<Clock className="w-4 h-4" />} label="Job queue" value={d.queue.queued + d.queue.running} sub={<span className={d.queue.failed24h ? 'text-bad' : ''}>{d.queue.running} running · {d.queue.failed24h} failed (24h)</span>} href="/render" />
-                <HeroStat icon={<PlaySquare className="w-4 h-4" />} label="Published" value={d.counts.published} sub={`${d.counts.awaiting_approval} awaiting approval · ${d.counts.idea} ideas`} href="/published" />
+                <HeroStat icon={<PlaySquare className="w-4 h-4" />} label="Published (confirmed)" value={d.lifecycle.published || 0} sub={`${d.lifecycle.awaiting_review || 0} awaiting review · ${d.lifecycle.idea || 0} ideas`} href="/published" />
+                <HeroStat icon={<TrendingUp className="w-4 h-4" />} label="Channel views · 7 days" value={d.analytics.lastSync ? fmt.num(d.analytics.views7.value) : '—'} sub={d.analytics.lastSync ? <>{d.analytics.views7.previous ? <span className={d.analytics.views7.value >= d.analytics.views7.previous ? 'text-ok' : 'text-bad'}>{d.analytics.views7.value >= d.analytics.views7.previous ? '▲' : '▼'} {Math.abs(((d.analytics.views7.value - d.analytics.views7.previous) / d.analytics.views7.previous) * 100).toFixed(0)}% vs prior week</span> : 'no prior week'} · synced {fmt.ago(d.analytics.lastSync)}</> : 'Not synced yet'} href="/analytics" />
               </div>
             </div>
           </section>
@@ -61,12 +68,13 @@ export default function Dashboard() {
 
             <Card className="col-span-3" title="System status" actions={<Link href="/workers" className="text-[11.5px] text-ink-3 hover:text-gold">Details →</Link>}>
               <div className="space-y-2 text-[12.5px]">
-                <Sys ok={d.system.llm.ok} label={`AI · ${d.system.llm.provider}`} detail={d.system.llm.ok ? d.system.llm.model : d.system.llm.error || 'Not ready'} />
+                {d.providers.filter((p: any) => p.id === 'ollama' || p.configured).map((p: any) => <Sys key={p.id} ok={p.status === 'connected'} warn={p.status === 'untested'} muted={p.id !== 'ollama' && !p.enabled} label={`AI · ${p.name}`} detail={p.status === 'connected' ? `tested ${fmt.ago(p.at)}` : p.status === 'untested' ? 'configured, untested' : p.status === 'failed' ? 'test failed' : p.enabled ? p.status : 'disabled'} />)}
                 {d.workers.map((w: any) => <Sys key={w.id} ok={!w.stale && w.status !== 'disabled'} warn={w.status === 'busy'} label={w.name} detail={w.stale ? 'Offline' : w.status} />)}
-                <Sys ok={d.system.youtube.connected} label="YouTube" detail={d.system.youtube.connected ? d.system.youtube.channel?.title || 'Connected' : 'Not connected'} muted={!d.system.youtube.connected} />
-                <Sys ok={!!d.system.tools.ffmpeg} label="FFmpeg" detail={d.system.tools.ffmpeg ? 'Ready' : 'Missing'} />
-                <Sys ok={d.system.tools.textRenderer} label="Caption renderer" detail={d.system.tools.textRenderer ? 'Ready' : 'Soft subs only'} />
-                <Sys ok={d.system.pexels} muted={!d.system.pexels} label="Pexels stock" detail={d.system.pexels ? 'Ready' : 'No API key'} />
+                <Sys ok={d.system.youtube.connected && !d.system.youtube.needsReauth} label="YouTube" detail={d.system.youtube.needsReauth ? 'Re-authorize' : d.system.youtube.connected ? d.system.youtube.channel?.title || 'Connected' : 'Not connected'} muted={!d.system.youtube.connected} />
+                <Sys ok={!!d.analytics.lastSync} muted={!d.analytics.lastSync} label="Analytics" detail={d.analytics.lastSync ? `synced ${fmt.ago(d.analytics.lastSync)}` : 'not synced'} />
+                <Sys ok={!!d.system.tools.ffmpeg && d.system.tools.textRenderer} label="Render tools" detail={!d.system.tools.ffmpeg ? 'FFmpeg missing' : d.system.tools.textRenderer ? 'Ready' : 'Soft subs only'} />
+                <Sys ok={d.system.pexels} muted={!d.system.pexels} label="Pexels stock" detail={d.system.pexels ? 'Key saved' : 'No API key'} />
+                <Sys ok warn={d.storage.removable > 0} label="Storage" detail={`${fmt.bytes(d.storage.total)}${d.storage.removable ? ` · ${d.storage.removable} old renders` : ''}`} />
                 <div className="pt-2 border-t border-line flex justify-between text-[11.5px] text-ink-3"><span>AI spend this month</span><span className="tabular">${d.system.spendMonthUsd.toFixed(2)} / ${d.system.budgetUsd}</span></div>
               </div>
             </Card>
@@ -80,7 +88,7 @@ export default function Dashboard() {
                 : <Empty title="All clear">No blocked stories and nothing waiting for approval.</Empty>}
             </Card>
 
-            <Card className="col-span-4" title="Recent activity" actions={<Link href="/runner#audit" className="text-[11.5px] text-ink-3 hover:text-gold">Audit log →</Link>}>
+            <Card className="col-span-7" title="Recent activity" actions={<Link href="/runner#audit" className="text-[11.5px] text-ink-3 hover:text-gold">Audit log →</Link>}>
               <div className="space-y-2">{d.activity.map((e: any) => (
                 <div key={e.id} className="flex items-start gap-2.5 text-[12px]">
                   <span className="mt-0.5">{LEVEL_ICON[e.level]}</span>
@@ -90,12 +98,25 @@ export default function Dashboard() {
               </div>
             </Card>
 
+            <Card className="col-span-4" title="Where every video is" subtitle="Same lifecycle as the Calendar" actions={<Link href="/calendar" className="text-[11.5px] text-ink-3 hover:text-gold">Calendar →</Link>}>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-1">{Object.entries(d.lifecycleLabels).filter(([k]) => d.lifecycle[k]).map(([k, v]: any) => <div key={k} className="flex justify-between text-[12px]"><span className="text-ink-2">{v.label}</span><span className="tabular">{d.lifecycle[k]}</span></div>)}</div>
+            </Card>
+
+            <Card className="col-span-5" title="Failed jobs" subtitle="Latest failures with the real error" actions={<Link href="/render" className="text-[11.5px] text-ink-3 hover:text-gold">Jobs →</Link>}>
+              {d.failedJobs.length ? <div className="space-y-1.5">{d.failedJobs.map((j: any) => (
+                <Link key={j.id} href={j.storyId === '_system' ? '/runner' : `/story?story=${j.storyId}`} className="block p-1.5 -mx-1.5 rounded-lg hover:bg-surface-3">
+                  <div className="flex items-center gap-2 text-[12px]"><XCircle className="w-3.5 h-3.5 text-bad shrink-0" /><span className="truncate flex-1">{j.title}</span><Badge tone="muted">{j.kind}</Badge>{j.errorClass && <Badge tone={j.errorClass === 'transient' ? 'warn' : 'bad'}>{j.errorClass}</Badge>}<span className="text-[11px] text-ink-3">{fmt.ago(j.at)}</span></div>
+                  <div className="text-[11px] text-ink-3 line-clamp-1 pl-5">{j.error}</div></Link>))}</div>
+                : <Empty title="No failed jobs">Every recent job completed or is still running.</Empty>}
+            </Card>
+
             <Card className="col-span-3" title="Quick actions">
               <div className="space-y-2">
                 <QuickLink href="/discover" icon={<Plus className="w-4 h-4" />}>Add an idea</QuickLink>
                 <ActionButton className="w-full justify-start h-10" icon={<Compass className="w-4 h-4 text-gold" />} action={() => api('/api/discover', { body: {} })} success="Discovery queued — new ideas will appear in Discover">Find new stories</ActionButton>
                 <QuickLink href="/runner" icon={<Bot className="w-4 h-4" />}>Open Channel Runner</QuickLink>
                 <QuickLink href="/qc" icon={<CheckCircle2 className="w-4 h-4" />}>Review & approve</QuickLink>
+                <QuickLink href="/workers#readiness" icon={<AlertTriangle className="w-4 h-4" />}>Setup & cloud readiness</QuickLink>
               </div>
             </Card>
           </div>

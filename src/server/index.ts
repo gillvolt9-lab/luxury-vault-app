@@ -20,6 +20,7 @@ import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase
 import { lifecycle, LIFECYCLE } from './lifecycle';
 import { notifyEvent, sendEmail, NOTIFY_KINDS } from './notify';
 import { retentionPlan, applyRetention, storageUsage } from './retention';
+import { readiness } from './readiness';
 import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
 import { applyPronunciations, analyzeScript, tokens, toSrt, toVtt } from './text';
 
@@ -90,9 +91,26 @@ app.get('/api/overview', h(async () => {
     recentPublished: all.filter(x => x.status === 'published').slice(0, 4).map(slim),
     activity: events.list({ limit: 12 }),
     workers: docs.list('worker').map(w => ({ ...w, stale: Date.now() - Date.parse(w.lastSeen) > 60_000 })),
-    system: { llm: await llmStatus(), youtube: youtubeStatus(), tools: await getTools(), spendMonthUsd: +monthSpend().toFixed(2), budgetUsd: s.runner.monthlyBudgetUsd, pexels: !!getSecret('PEXELS_API_KEY'), publishMode: s.publishing.mode },
+    system: { llm: await llmStatus(), youtube: youtubeStatus(), tools: await getTools(), spendMonthUsd: +monthSpend().toFixed(2), budgetUsd: s.runner.monthlyBudgetUsd, pexels: !!getSecret('PEXELS_API_KEY'), publishMode: s.publishing.mode, privacy: s.publishing.privacy, maxUploadsPerDay: s.publishing.maxUploadsPerDay },
+    // Same lifecycle function as the Calendar, so both screens always agree.
+    lifecycle: all.reduce((m: Record<string, number>, st) => { const lc = lifecycle(st, allJobs.filter(j => j.story_id === st.id), s.runner.state); m[lc] = (m[lc] || 0) + 1; return m; }, {}),
+    lifecycleLabels: LIFECYCLE,
+    failedJobs: allJobs.filter(j => j.status === 'failed').slice(0, 5).map(j => ({ id: j.id, kind: j.kind, storyId: j.story_id, title: docs.get('story', j.story_id)?.title || j.story_id, error: j.error, errorClass: j.error_class, at: j.finished_at })),
+    analytics: (() => { const c = channelSummary(7) as any; return c.synced ? { lastSync: c.lastSync, views7: c.totals.views, subs7: c.totals.subscribersGained.value - c.totals.subscribersLost.value, subscribers: c.channel?.subscriberCount ?? null } : { lastSync: null }; })(),
+    providers: providerOverview().map(p => ({ id: p.id, name: p.name, configured: p.configured, enabled: p.enabled, status: p.health?.status || (p.configured ? 'untested' : 'not_configured'), at: p.health?.at || null })),
+    storage: cachedStorage(),
+    notifications: { unread: docs.list('notification').filter(n => !n.read).length },
+    readiness: (await cachedReadiness()).summary,
   };
 }));
+let storageCache: any = null;
+function cachedStorage() {
+  if (!storageCache || Date.now() - storageCache.t > 10 * 60_000) { const plan = retentionPlan(); storageCache = { t: Date.now(), v: { ...storageUsage(), retentionDays: plan.days, retentionAuto: getSettings().runner.retentionAuto, removable: plan.candidates.length, removableBytes: plan.bytes } }; }
+  return storageCache.v;
+}
+let readyCache: any = null;
+async function cachedReadiness() { if (!readyCache || Date.now() - readyCache.t > 60_000) readyCache = { t: Date.now(), v: await readiness() }; return readyCache.v; }
+app.get('/api/readiness', h(async () => { readyCache = null; return cachedReadiness(); }));
 
 app.get('/api/settings', h(() => getSettings()));
 app.patch('/api/settings', h(req => updateSettings(req.body)));
