@@ -52,6 +52,27 @@ export async function defects(file: string) {
   return { black, frozen, silence: ss.map((s, i) => ({ start: s, end: se[i] ?? null })) };
 }
 
+/** Silent spans (below -45 dB) of at least `minDur` seconds; open-ended silence runs to the end of the file. */
+export async function silences(file: string, minDur = 0.3) {
+  const a = await run('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', `silencedetect=noise=-45dB:d=${minDur}`, '-vn', '-f', 'null', '-']);
+  const ss = [...a.stderr.matchAll(/silence_start: (-?[\d.]+)/g)].map(m => Math.max(0, +m[1]));
+  const se = [...a.stderr.matchAll(/silence_end: ([\d.]+)/g)].map(m => +m[1]);
+  return ss.map((s, i) => ({ start: s, end: se[i] ?? Infinity }));
+}
+
+/** Keep only the given time ranges of an audio file (tightens long pauses without touching speech). */
+export async function keepRanges(input: string, out: string, ranges: { start: number; end: number }[]) {
+  const expr = ranges.map(r => `between(t,${r.start.toFixed(3)},${r.end.toFixed(3)})`).join('+');
+  await run('ffmpeg', ['-hide_banner', '-y', '-i', input, '-af', `aselect='${expr}',asetpts=N/SR/TB`, out]);
+  return out;
+}
+
+/** Narration + music bed. The bed sits `volumeDb` under full scale and is side-chain ducked whenever the narrator speaks. */
+export function duckFilter(narIn: string, musIn: string, duration: number, volumeDb = -20) {
+  return `[${narIn}]asplit=2[nar][key];[${musIn}]aresample=48000,aformat=channel_layouts=stereo,volume=${volumeDb}dB,afade=t=in:d=1.2,afade=t=out:st=${Math.max(0, duration - 2).toFixed(2)}:d=2[mus];` +
+    `[mus][key]sidechaincompress=threshold=0.015:ratio=10:attack=12:release=380[duck];[nar][duck]amix=inputs=2:duration=first:normalize=0[aout]`;
+}
+
 export function voices(): { name: string; locale: string }[] {
   if (process.platform !== 'darwin') return [{ name: 'espeak-ng en-us', locale: 'en_US' }];
   try {

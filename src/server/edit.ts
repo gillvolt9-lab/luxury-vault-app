@@ -1,0 +1,143 @@
+// Shot-level edit plan. Sections are timed to the narration; each section is cut into ~3.4 s shots
+// with an intentional motion, framing and transition. User edits are stored per shot id and
+// re-applied whenever the plan is rebuilt (new narration, new footage), so manual work survives.
+import { Doc } from './db';
+import { numbersIn } from './text';
+
+export const MOTIONS = ['push-in', 'pull-out', 'pan-left', 'pan-right', 'static'] as const;
+export const TRANSITIONS = ['cut', 'fade', 'dissolve', 'fadeblack', 'smoothleft', 'smoothup', 'slideup', 'wipeleft', 'circleopen', 'zoomin'] as const;
+export type Motion = typeof MOTIONS[number];
+export type Transition = typeof TRANSITIONS[number];
+export type Shot = {
+  id: string; section: number; purpose: 'hook' | 'context' | 'detail' | 'comparison' | 'payoff';
+  start: number; duration: number; candidateId: string | null; secondaryId: string | null;
+  layout: 'full' | 'split' | 'card'; reframe: boolean;
+  motion: Motion; focusX: number; focusY: number; zoom: number;
+  transition: Transition; transitionDur: number; why: string;
+  callout: { text: string; label: string } | null; edited: string[];
+};
+export type ShotEdit = Partial<Pick<Shot, 'candidateId' | 'motion' | 'transition' | 'focusX' | 'focusY' | 'zoom' | 'duration'>> & { callout?: null };
+
+const TARGET_SHOT = 3.4; // seconds; Shorts retention drops on static holds, so long sections get 2-3 cuts
+const CUT = 0.04;
+const REFRAMES: [number, number][] = [[0.3, 0.42], [0.7, 0.5], [0.5, 0.32], [0.45, 0.6]];        // a one-frame blend reads as a hard cut and keeps the xfade chain uniform
+const COMPARE = /\b(than|versus|vs\.?|compared|whereas|unlike|while the)\b/i;
+const rankOf = (c: any) => ({ exact: 3, brand: 2, related: 1, none: 0 } as any)[c.subject] * 10 + c.relevance + (c.kind === 'video' ? 0.5 : 0);
+export const mediaKey = (c: any) => c.originUrl || c.downloadUrl?.split('?')[0] || c.assetId || c.id;
+
+/** Section start/end on the narration timeline: hook rides on the first section, the ending on the last. */
+export function sectionTimes(sc: any, nar: any): { start: number; end: number; method: string }[] {
+  const n = sc.sections.length;
+  const segs = nar.segments as { start: number; end: number }[] | null;
+  if (segs && segs.length === n + 2) {
+    let prev = 0;
+    return sc.sections.map((_: any, i: number) => { const end = i === n - 1 ? nar.duration : Math.min(nar.duration, segs[i + 1].end + 0.09); const r = { start: prev, end, method: 'narration segment timestamps' }; prev = end; return r; });
+  }
+  const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
+  const w = sc.sections.map((x: any) => words(x.narration)); w[0] += words(sc.hook); w[n - 1] += words(sc.ending);
+  const tot = w.reduce((a: number, b: number) => a + b, 0) || 1;
+  let t = 0;
+  return w.map((x: number) => { const r = { start: t, end: t + (x / tot) * nar.duration, method: 'word-count estimate' }; t = r.end; return r; });
+}
+
+/** Build the shot list for a story (deterministic for the same inputs) and apply stored user edits. */
+export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<string>): Shot[] {
+  const fx = story.footage || { candidates: [], selection: {} };
+  const edits: Record<string, ShotEdit> = story.editPlan?.edits || {};
+  const times = sectionTimes(sc, nar);
+  const n = sc.sections.length;
+  const usable = (c: any) => c && !c.rejected && c.rights === 'cleared';
+  const used = new Set<string>();
+  const shots: Shot[] = [];
+  let splitUsed = false, sectionTransition = 0, reframes = 0;
+  const lastShotOf = (i: number, k: number) => i === n - 1 && k === Math.max(1, Math.min(8, Math.round((times[i].end - times[i].start) / TARGET_SHOT))) - 1;
+  const entity = String(fx.entity || story.research?.entity || story.title || '');
+
+  for (let i = 0; i < n; i++) {
+    const sec = sc.sections[i], { start, end } = times[i], dur = end - start;
+    const purpose: Shot['purpose'] = i === 0 ? 'hook' : i === n - 1 ? 'payoff' : COMPARE.test(sec.narration) ? 'comparison' : i % 2 ? 'context' : 'detail';
+    const ranked = fx.candidates.filter((c: any) => c.section === i && usable(c)).sort((a: any, b: any) => rankOf(b) - rankOf(a));
+    const chosen = fx.candidates.find((c: any) => c.id === fx.selection?.[i]);
+    const pool = usable(chosen) ? [chosen, ...ranked.filter((c: any) => c.id !== chosen.id)] : ranked;
+    const count = Math.max(1, Math.min(8, Math.round(dur / TARGET_SHOT)));
+    // Hook: a fast first cut (≤2.4 s) on the strongest image, then the rest of the section.
+    const lens = i === 0 && count > 1 ? [Math.min(2.4, dur * 0.4), ...Array(count - 1).fill((dur - Math.min(2.4, dur * 0.4)) / (count - 1))] : Array(count).fill(dur / count);
+    const nums = numbersIn(sec.narration).filter(x => verifiedNums.has(x));
+    const figure = nums.find(x => /^(1[89]|20)\d\d$/.test(x)) || nums[0];
+
+    let t = start;
+    for (let k = 0; k < count; k++) {
+      const id = `s${i}-${k}`;
+      const fresh = pool.find((c: any) => !used.has(mediaKey(c)));
+      // Out of new media: re-frame an earlier shot, but never the one directly before this cut.
+      const prevKey = shots.length ? shots[shots.length - 1].candidateId : null;
+      const prevMedia = prevKey ? mediaKey(fx.candidates.find((c: any) => c.id === prevKey) || {}) : null;
+      const pick = fresh || pool.find((c: any, j: number) => j >= k % Math.max(1, pool.length) && mediaKey(c) !== prevMedia) || pool.find((c: any) => mediaKey(c) !== prevMedia) || pool[0] || null;
+      if (pick) used.add(mediaKey(pick));
+      const reframe = !!pick && !fresh;
+      let layout: Shot['layout'] = pick ? 'full' : 'card', secondaryId: string | null = null;
+      // One comparison split per video: two distinct subject shots stacked when the narration compares.
+      if (purpose === 'comparison' && !splitUsed && pick && k === count - 1) {
+        const other = pool.find((c: any) => mediaKey(c) !== mediaKey(pick) && (c.subject === 'exact' || c.subject === 'brand'));
+        if (other) { layout = 'split'; secondaryId = other.id; splitUsed = true; }
+      }
+      const still = pick?.kind !== 'video';
+      // Motion: the opening shot pushes in (energy), the final shot pulls out (reveal); between them the
+      // moves rotate so consecutive shots never repeat the same direction.
+      const motion: Motion = !still ? 'static' : i === 0 && k === 0 ? 'push-in' : lastShotOf(i, k) ? 'pull-out' : (['pan-left', 'push-in', 'pan-right', 'pull-out'] as Motion[])[shots.length % 4];
+      // Re-framed repeats crop a different region (detail shot) so the viewer sees new information.
+      const [rfx, rfy] = REFRAMES[reframes % REFRAMES.length]; if (reframe) reframes++;
+      const lastShot = i === n - 1 && k === count - 1;
+      let transition: Transition = 'cut', transitionDur = CUT, why = 'Same thought continues — hard cut keeps the pace up';
+      if (lastShot) { transition = 'cut'; transitionDur = 0; why = 'Final shot fades out with the video'; }
+      else if (k === count - 1) {
+        // Section boundary: the transition signals a change of topic. Varied, never random.
+        if (i === 0) { transition = 'smoothleft'; transitionDur = 0.35; why = 'Hook → story: a directional push carries the viewer forward'; }
+        else if (i === n - 2) { transition = 'fadeblack'; transitionDur = 0.4; why = 'Into the payoff: a brief dip to black sets up the final reveal'; }
+        else { const opts: [Transition, string][] = [['dissolve', 'New topic — a soft dissolve'], ['smoothup', 'New topic — an upward push keeps energy'], ['fade', 'New topic — a crossfade']]; [transition, why] = opts[sectionTransition++ % opts.length]; transitionDur = 0.4; }
+      }
+      shots.push({
+        id, section: i, purpose, start: +t.toFixed(3), duration: +lens[k].toFixed(3), candidateId: pick?.id ?? null, secondaryId, layout, reframe,
+        motion, focusX: reframe ? rfx : 0.5, focusY: reframe ? rfy : 0.45, zoom: reframe ? 1.22 : 1, transition, transitionDur, why,
+        callout: k === 0 && figure && i > 0 ? { text: figure, label: String(sec.heading || '').toUpperCase().slice(0, 24) } : i === 0 && k === 0 && entity ? { text: entity.toUpperCase().slice(0, 28), label: '' } : null,
+        edited: [],
+      });
+      t += lens[k];
+    }
+  }
+  return applyEdits(shots, edits, times);
+}
+
+/** Re-apply stored edits; a duration change moves the cut inside its section (the section stays locked to the narration). */
+function applyEdits(shots: Shot[], edits: Record<string, ShotEdit>, times: { start: number; end: number }[]): Shot[] {
+  const out = shots.map(s => { const e = edits[s.id]; if (!e) return s; const { duration, ...rest } = e; return { ...s, ...rest, transitionDur: e.transition && s.transitionDur ? (e.transition === 'cut' ? CUT : 0.4) : s.transitionDur, callout: 'callout' in e ? null : s.callout, edited: Object.keys(e) }; });
+  for (let i = 0; i < times.length; i++) {
+    const sec = out.filter(s => s.section === i);
+    if (sec.length < 2 || !sec.some(s => edits[s.id]?.duration != null)) continue;
+    const total = times[i].end - times[i].start;
+    const want = sec.map(s => edits[s.id]?.duration ?? s.duration);
+    const fixed = sec.slice(0, -1).reduce((a, s, k) => a + Math.max(0.8, Math.min(want[k], total - 0.8 * (sec.length - k - 1))), 0);
+    let t = times[i].start;
+    sec.forEach((s, k) => { const d = k < sec.length - 1 ? Math.max(0.8, Math.min(want[k], total - 0.8 * (sec.length - k - 1))) : Math.max(0.8, total - fixed); const idx = out.indexOf(s); out[idx] = { ...s, start: +t.toFixed(3), duration: +d.toFixed(3) }; t += d; });
+  }
+  return out;
+}
+
+/** Validate one shot edit coming from the editor UI. Throws with a readable message. */
+export function validateEdit(shot: Shot | undefined, e: any, candidates: any[]): ShotEdit {
+  if (!shot) throw new Error('Unknown shot');
+  const out: any = {};
+  if ('candidateId' in e) {
+    const c = candidates.find((x: any) => x.id === e.candidateId);
+    if (e.candidateId !== null && (!c || c.rejected || c.rights !== 'cleared')) throw new Error('That clip is not rights-cleared for use');
+    out.candidateId = e.candidateId;
+  }
+  if ('motion' in e) { if (!MOTIONS.includes(e.motion)) throw new Error('Unknown motion'); out.motion = e.motion; }
+  if ('transition' in e) { if (!TRANSITIONS.includes(e.transition)) throw new Error('Unknown transition'); out.transition = e.transition; }
+  for (const [k, lo, hi] of [['focusX', 0, 1], ['focusY', 0, 1], ['zoom', 1, 2], ['duration', 0.8, 30]] as const) {
+    if (k in e) { const v = Number(e[k]); if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); out[k] = v; }
+  }
+  if ('callout' in e) { if (e.callout !== null) throw new Error('Callouts can only be removed'); out.callout = null; }
+  if (!Object.keys(out).length) throw new Error('Nothing to change');
+  return out;
+}

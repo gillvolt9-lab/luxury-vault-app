@@ -1,6 +1,6 @@
 // Runnable self-check: `npm run check`
 import assert from 'node:assert/strict';
-import { jaccard, numbersIn, categorize, buildCaptions, toSrt, analyzeScript, applyPronunciations, titleScore, alignWords, cuesFromWords, toVtt } from './text';
+import { jaccard, numbersIn, categorize, buildCaptions, toSrt, analyzeScript, applyPronunciations, titleScore, alignWords, cuesFromWords, toVtt, silenceCuts } from './text';
 import { zonedToUtc } from './runner';
 
 assert.ok(jaccard('Rolex Daytona sells for record price', 'Record price for Rolex Daytona at auction') > 0.45);
@@ -39,5 +39,14 @@ assert.ok(cs.every((c, i) => i === 0 || c.start >= cs[i - 1].end - 1e-9), 'no ov
 assert.ok(cs.some(c => c.highlight === '31'), 'figures are emphasised');
 assert.ok(cs.filter(c => c.highlight).length <= cs.length, 'at most one highlight per cue');
 assert.match(toVtt(cs), /^WEBVTT\n\n00:00:00\.200 --> /);
+// Pause tightening: lead 0.29s → 0.06s, a 1.08s pause → 0.32s, short pauses and trailing silence untouched.
+const sc = silenceCuts([{ start: 0, end: 0.29 }, { start: 2.35, end: 3.43 }, { start: 5, end: 5.4 }, { start: 9.5, end: 10 }], 10);
+assert.equal(sc.removed.length, 2);
+assert.ok(Math.abs(sc.saved - (0.23 + 0.76)) < 0.01, `saved ${sc.saved}`);
+assert.equal(sc.remap(0.29), 0.06);
+assert.ok(Math.abs(sc.remap(3.43) - (3.43 - 0.99)) < 0.01);
+assert.ok(Math.abs(sc.remap(8) - (8 - 0.99)) < 0.01);
+assert.ok(Math.abs(sc.keep.reduce((a, r) => a + r.end - r.start, 0) - (10 - sc.saved)) < 0.01, 'kept audio = duration - removed');
+assert.equal(silenceCuts([], 5).keep.length, 1);
 console.log('text/runner checks passed');
 process.exit(0);

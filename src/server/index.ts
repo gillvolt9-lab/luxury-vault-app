@@ -9,7 +9,10 @@ import { getSettings, updateSettings } from './settings';
 import { getSecret, setSecret, secretStatus, SECRET_KEYS } from './secrets';
 import { llmStatus, monthSpend } from './llm';
 import { tools, voices, narrate, probe, run, kokoroStatus, kokoroSynthesize, normalizeAudio } from './media';
-import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, mediaPath, currentScript } from './pipeline';
+import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, mediaPath, currentScript, editPlan, scenePlan } from './pipeline';
+import { MOTIONS, TRANSITIONS, validateEdit, sectionTimes } from './edit';
+import { planBatch, HOOK_STYLES } from './strategy';
+import { youtubeDemand, youtubeQuota, YT_SEARCH_DAILY_LIMIT, commonsSearch, commonsLicense, commonsFileName, rightsForLicense, licenseTerms, download } from './sources';
 import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage } from './runner';
 import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
 import { applyPronunciations, analyzeScript, tokens, toSrt, toVtt } from './text';
@@ -175,11 +178,16 @@ app.post('/api/stories', h(req => {
   events.log('info', 'discover', 'Idea added manually', doc.id);
   return doc;
 }));
-const EDITABLE = ['title', 'angle', 'notes', 'pinned', 'series', 'category', 'sceneOrder', 'trims', 'overlays', 'musicAssetId'];
+const EDITABLE = ['title', 'angle', 'notes', 'pinned', 'series', 'category', 'sceneOrder', 'trims', 'overlays', 'musicAssetId', 'hookStyle'];
 app.patch('/api/stories/:id', h(req => {
   const st = story(P(req, 'id'));
   const patch = Object.fromEntries(Object.entries(req.body).filter(([k]) => EDITABLE.includes(k)));
   if (st.publication?.videoId && ['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) throw new Error('Already published');
+  if ('musicAssetId' in patch && patch.musicAssetId !== null && patch.musicAssetId !== 'none') {
+    const m = docs.get('asset', String(patch.musicAssetId));
+    if (!m || m.type !== 'audio' || m.rights !== 'cleared') throw new Error('Music must be a rights-cleared audio asset');
+  }
+  if ('hookStyle' in patch && patch.hookStyle !== null && !(HOOK_STYLES as readonly string[]).includes(String(patch.hookStyle))) throw new Error('Unknown hook style');
   const out = docs.put('story', { id: st.id, ...patch });
   if (['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) { events.log('info', 'editor', `Timeline edited (${Object.keys(patch).join(', ')}) — render invalidated`, st.id); return invalidateFrom(out, 'render'); }
   return out;
@@ -285,6 +293,91 @@ app.post('/api/stories/:id/footage/select', h(req => {
   docs.put('story', { id: st.id, footage: { ...st.footage, selection, missing: Object.entries(selection).filter(([, v]) => !v).map(([k]) => +k) } });
   events.log('info', 'footage', `Scene ${+section + 1} footage → ${c?.title || 'brand background'}`, st.id);
   return invalidateFrom(docs.get('story', st.id)!, 'render');
+}));
+// ---- Professional editor: shot plan, per-shot edits, single-scene footage re-search
+app.get('/api/stories/:id/edit', h(req => {
+  const st = story(P(req, 'id'));
+  const sc = currentScript(st), nar = st.narrations?.[0];
+  const shots = editPlan(st);
+  const cand = (st.footage?.candidates || []).filter((c: any) => !c.rejected && c.rights === 'cleared').map((c: any) => ({ id: c.id, section: c.section, title: c.title, thumb: c.thumb, kind: c.kind, source: c.source, license: c.license, author: c.author, subject: c.subject, pageUrl: c.pageUrl }));
+  return {
+    ready: !!shots, missing: !sc ? 'script' : !nar ? 'narration' : !st.footage ? 'footage' : null,
+    shots: shots || [], sections: sc && nar ? sectionTimes(sc, nar).map((t, i) => ({ ...t, heading: sc.sections[i].heading, narration: sc.sections[i].narration })) : [],
+    scenePlan: st.footage && sc ? (st.footage.scenePlan && st.footage.scriptVersion === sc.version ? st.footage.scenePlan : scenePlan(st, sc, st.footage.candidates, st.footage.selection)) : [],
+    candidates: cand, edits: st.editPlan?.edits || {}, motions: MOTIONS, transitions: TRANSITIONS, musicAssetId: st.musicAssetId ?? null, musicMode: getSettings().editor.music,
+  };
+}));
+app.patch('/api/stories/:id/edit', h(req => {
+  const st = story(P(req, 'id'));
+  if (st.publication?.videoId) throw new Error('Already published');
+  if (req.body.reset) { docs.put('story', { id: st.id, editPlan: { edits: {} } }); events.log('info', 'editor', 'Shot edits reset to the automatic plan — render invalidated', st.id); return invalidateFrom(docs.get('story', st.id)!, 'render'); }
+  const shot = (editPlan(st) || []).find(x => x.id === req.body.shotId);
+  const edit = validateEdit(shot, req.body, st.footage?.candidates || []);
+  const edits = { ...(st.editPlan?.edits || {}), [req.body.shotId]: { ...(st.editPlan?.edits?.[req.body.shotId] || {}), ...edit } };
+  docs.put('story', { id: st.id, editPlan: { edits } });
+  events.log('info', 'editor', `Shot ${req.body.shotId} edited (${Object.keys(edit).join(', ')}) — render invalidated`, st.id);
+  return invalidateFrom(docs.get('story', st.id)!, 'render');
+}));
+app.post('/api/stories/:id/footage/rescan', h(req => {
+  const st = story(P(req, 'id'));
+  const section = Number(req.body.section);
+  const sc = currentScript(st);
+  if (!st.footage || !sc || st.footage.scriptVersion !== sc.version) throw new Error('Run the full footage search for the current script first');
+  if (!Number.isInteger(section) || section < 0 || section >= sc.sections.length) throw new Error('Unknown scene');
+  if (st.publication?.videoId) throw new Error('Already published');
+  docs.put('story', { id: st.id, footageRescan: section });
+  const j = jobs.enqueue(st.id, 'footage', { target: 'local', maxAttempts: getSettings().runner.maxAttempts });
+  if (!j) throw new Error('A footage job is already queued or running for this story');
+  events.log('info', 'footage', `Scene ${section + 1} footage re-search queued (narration and other scenes untouched)`, st.id);
+  return j;
+}));
+app.post('/api/stories/:id/youtube-demand', h(async req => {
+  const st = story(P(req, 'id'));
+  const q = String(req.body.query || st.research?.entity || st.title.split(/\s+/).slice(0, 7).join(' ')).slice(0, 120);
+  const d = await youtubeDemand(q);
+  if (!d.measured) throw new Error(d.reason);
+  docs.put('story', { id: st.id, ytDemand: d });
+  events.log('info', 'research', `YouTube demand for “${q}”: median ${d.medianViews} views across ${d.sample} comparable Shorts (reference only)`, st.id);
+  return d;
+}));
+app.get('/api/youtube/quota', h(() => ({ ...youtubeQuota(), searchLimit: YT_SEARCH_DAILY_LIMIT, note: 'Local count of YouTube Data API usage today (Pacific time). search = 100 units, videos.list = 1 unit.' })));
+app.post('/api/batch/plan', h(async req => planBatch({ count: Number(req.body.count) || 5, useYoutube: !!req.body.useYoutube })));
+app.post('/api/batch/start', h(req => {
+  const items: { storyId: string; hookStyle?: string }[] = Array.isArray(req.body.concepts) ? req.body.concepts.slice(0, 10) : [];
+  if (!items.length) throw new Error('No concepts to start');
+  const started: string[] = [];
+  for (const it of items) {
+    const st = docs.get('story', String(it.storyId));
+    if (!st || st.status !== 'idea') continue;
+    docs.put('story', { id: st.id, status: 'in_production', rejected: false, chain: true, productionStartedAt: new Date().toISOString(), hookStyle: HOOK_STYLES.includes(it.hookStyle as any) ? it.hookStyle : null, batchId: req.body.batchId || null });
+    if (getSettings().runner.state !== 'running') jobs.enqueue(st.id, 'research');
+    events.log('info', 'editorial', `Production started from batch plan (hook style: ${it.hookStyle || 'default'})`, st.id);
+    started.push(st.id);
+  }
+  return { started };
+}));
+// ---- Licensed music beds (Wikimedia Commons, license verified server-side before import)
+app.get('/api/music/search', h(async req => {
+  const q = String(req.query.q || 'cinematic ambient music').slice(0, 80);
+  const items = await commonsSearch(q, 12, 'audio');
+  return items.map(i => ({ ...i, rights: rightsForLicense(i.license), terms: licenseTerms(i.license) })).filter(i => (i.duration || 0) >= 45 && (i.bytes || 0) <= 25e6);
+}));
+app.post('/api/music/import', h(async req => {
+  const file = commonsFileName(String(req.body.file || ''));
+  if (!file || /[\/\\]/.test(file)) throw new Error('Unknown file');
+  const lic = await commonsLicense(file);
+  if (!lic) throw new Error('Could not verify the license on Wikimedia Commons');
+  if (rightsForLicense(lic.license) !== 'cleared') throw new Error(`License “${lic.license}” is not cleared for this channel`);
+  const hit = (await commonsSearch(`"${file.replace(/\.\w+$/, '')}"`, 5, 'audio')).find(i => i.file === file);
+  if (!hit) throw new Error('File not found on Commons');
+  if ((hit.bytes || 0) > 25e6) throw new Error('File too large (25 MB limit)');
+  const dir = path.join(MEDIA_DIR, 'library'); mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, `music-${uid()}${path.extname(file).toLowerCase() || '.ogg'}`);
+  await download(hit.downloadUrl, dest);
+  const acquisition = { method: 'official API download', pageUrl: lic.url, downloadUrl: hit.downloadUrl, creator: lic.artist, license: lic.license, terms: licenseTerms(lic.license), attribution: `“${hit.title}” by ${lic.artist} — ${lic.license} (${lic.url})`, retrievedAt: new Date().toISOString() };
+  const { asset, duplicate } = await registerAsset(dest, { title: hit.title, type: 'audio', source: 'wikimedia', license: lic.license, attribution: lic.artist, sourceUrl: lic.url, originUrl: hit.downloadUrl, tags: ['music'], rights: 'cleared', acquisition });
+  events.log('success', 'assets', `Music imported: “${hit.title}” (${lic.license}, by ${lic.artist})`);
+  return { asset, duplicate };
 }));
 app.post('/api/stories/:id/footage/candidate', h(req => {
   const st = story(P(req, 'id'));

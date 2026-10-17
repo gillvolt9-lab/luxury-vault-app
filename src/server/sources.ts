@@ -1,6 +1,9 @@
 // External data sources. Keyless sources (Google News RSS, Wikipedia/Commons) work
 // out of the box; Pexels and YouTube Data API need keys and report "unavailable" otherwise.
 import { getSecret } from './secrets';
+import { kv } from './db';
+
+const YT_API = process.env.LV_YOUTUBE_API_BASE || 'https://www.googleapis.com';
 
 // Wikimedia's UA policy requires a contact URL; generic agents get HTTP 429.
 const UA = { 'User-Agent': 'LuxuryVault/0.2 (https://github.com/luxury-vault; local desktop studio)' };
@@ -73,11 +76,23 @@ export function rightsForLicense(license?: string | null): 'cleared' | 'unverifi
   return 'unverified'; // fair use, GFDL-only, "copyrighted free use" etc. need a human decision
 }
 
-export type CommonsItem = { id: string; file: string; title: string; description: string; thumb: string; downloadUrl: string; width: number; height: number; mime: string; license: string; author: string; pageUrl: string; credit: string };
+/** Plain-language obligations recorded on every acquired asset (shown in the rights ledger). */
+export function licenseTerms(license?: string | null): string[] {
+  const l = (license || '').toLowerCase();
+  if (/cc0|public domain|^pd/.test(l)) return ['No attribution legally required (credited anyway)'];
+  if (/pexels/.test(l)) return ['Free to use and modify', 'Do not resell the unaltered clip', 'Do not imply endorsement by people or brands shown'];
+  const out: string[] = [];
+  if (/\bby\b/.test(l)) out.push('Attribution required: credit creator + license in the description');
+  if (/\bsa\b|share-?alike/.test(l)) out.push('Share-alike: adaptations of this file must carry the same license');
+  if (rightsForLicense(license) !== 'cleared') out.push('Not cleared for use on this channel');
+  return out.length ? out : ['Check license before use'];
+}
+
+export type CommonsItem = { id: string; file: string; title: string; description: string; thumb: string; downloadUrl: string; width: number; height: number; mime: string; duration?: number; bytes?: number; license: string; author: string; pageUrl: string; credit: string };
 
 /** Search Wikimedia Commons for freely licensed images of a specific subject. */
-export async function commonsSearch(query: string, limit = 8): Promise<CommonsItem[]> {
-  const q = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: `${query} filetype:bitmap`, gsrnamespace: '6', gsrlimit: String(limit), prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: '1920', format: 'json', origin: '*' });
+export async function commonsSearch(query: string, limit = 8, kind: 'bitmap' | 'video' | 'audio' = 'bitmap'): Promise<CommonsItem[]> {
+  const q = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: `${query} filetype:${kind}`, gsrnamespace: '6', gsrlimit: String(limit), prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: '1920', format: 'json', origin: '*' });
   const r = await fetch(`https://commons.wikimedia.org/w/api.php?${q}`, { headers: UA, signal: AbortSignal.timeout(15000) });
   if (!r.ok) throw new Error(`Commons search ${r.status}`);
   const d = await r.json();
@@ -86,7 +101,9 @@ export async function commonsSearch(query: string, limit = 8): Promise<CommonsIt
     const ii = p.imageinfo?.[0]; if (!ii) return null;
     const md = ii.extmetadata || {};
     const file = p.title.replace(/^File:/, '');
-    return { id: `cm-${p.pageid}`, file, title: file.replace(/\.\w+$/, '').replace(/[_-]+/g, ' '), description: strip(md.ImageDescription?.value).slice(0, 300), thumb: (ii.thumburl || ii.url).split('?')[0], downloadUrl: (ii.thumburl || ii.url).split('?')[0], width: ii.width, height: ii.height, mime: ii.mime, license: strip(md.LicenseShortName?.value) || 'unknown', author: strip(md.Artist?.value) || 'unknown', pageUrl: ii.descriptionurl, credit: strip(md.Credit?.value) } as CommonsItem;
+    // Stills: the original (sharp enough to crop a 1080×1920 frame from a landscape photo) unless over 15 MB, then the 1920px rendition.
+    // Video/audio always need the original file (the thumb is a JPEG poster).
+    return { id: `cm-${p.pageid}`, file, title: file.replace(/\.\w+$/, '').replace(/[_-]+/g, ' '), description: strip(md.ImageDescription?.value).slice(0, 300), thumb: (ii.thumburl || ii.url).split('?')[0], downloadUrl: (kind === 'bitmap' && (ii.size > 15e6 || !/jpe?g|png/.test(ii.mime)) ? ii.thumburl || ii.url : ii.url).split('?')[0], width: ii.width, height: ii.height, mime: ii.mime, duration: ii.duration, bytes: ii.size, license: strip(md.LicenseShortName?.value) || 'unknown', author: strip(md.Artist?.value) || 'unknown', pageUrl: ii.descriptionurl, credit: strip(md.Credit?.value) } as CommonsItem;
   }).filter(Boolean) as CommonsItem[];
 }
 
@@ -105,13 +122,52 @@ export async function pexelsVideos(query: string, orientation: 'portrait' | 'lan
   };
 }
 
-export async function youtubeSearch(query: string, limit = 5) {
+// ---- YouTube Data API (reference research only: nothing from YouTube is ever downloaded) ----
+// search.list costs 100 quota units; videos.list costs 1. Daily usage is tracked locally (resets at midnight Pacific, like Google's quota).
+const pacificDay = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+export function youtubeQuota() {
+  const q = kv.get('yt_quota', { day: '', units: 0, searches: 0 } as { day: string; units: number; searches: number });
+  return q.day === pacificDay() ? q : { day: pacificDay(), units: 0, searches: 0 };
+}
+function spendQuota(units: number, searches = 0) { const q = youtubeQuota(); kv.set('yt_quota', { day: q.day, units: q.units + units, searches: q.searches + searches }); }
+export const YT_SEARCH_DAILY_LIMIT = 40; // ponytail: fixed local cap (4,000 units) leaves most of the 10k/day project quota for uploads/sync
+
+async function ytGet(pathAndQuery: string, key: string) {
+  const r = await fetch(`${YT_API}/youtube/v3/${pathAndQuery}&key=${key}`, { signal: AbortSignal.timeout(15000) });
+  if (!r.ok) throw new Error(`YouTube API ${r.status}`);
+  return r.json();
+}
+
+export async function youtubeSearch(query: string, limit = 5, opts: { order?: 'relevance' | 'viewCount'; publishedAfter?: string; short?: boolean } = {}) {
   const key = getSecret('YOUTUBE_API_KEY');
-  if (!key) return { available: false as const, items: [] };
-  const r = await fetch(`https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=${limit}&q=${encodeURIComponent(query)}&key=${key}`, { signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(`YouTube search ${r.status}`);
-  const d = await r.json();
-  return { available: true as const, items: (d.items || []).map((i: any) => ({ id: `yt-${i.id.videoId}`, title: decode(i.snippet.title), thumbnail: i.snippet.thumbnails?.high?.url, pageUrl: `https://www.youtube.com/watch?v=${i.id.videoId}`, author: i.snippet.channelTitle })) };
+  if (!key) return { available: false as const, reason: 'No YouTube API key', items: [] as any[] };
+  if (youtubeQuota().searches >= YT_SEARCH_DAILY_LIMIT) return { available: false as const, reason: `Daily YouTube search budget used (${YT_SEARCH_DAILY_LIMIT} searches)`, items: [] as any[] };
+  const q = new URLSearchParams({ part: 'snippet', type: 'video', maxResults: String(limit), q: query, order: opts.order || 'relevance', ...(opts.publishedAfter ? { publishedAfter: opts.publishedAfter } : {}), ...(opts.short ? { videoDuration: 'short' } : {}) });
+  const d = await ytGet(`search?${q}`, key);
+  spendQuota(100, 1);
+  return { available: true as const, reason: '', items: (d.items || []).filter((i: any) => i.id?.videoId).map((i: any) => ({ id: `yt-${i.id.videoId}`, videoId: i.id.videoId, title: decode(i.snippet.title), thumbnail: i.snippet.thumbnails?.high?.url, pageUrl: `https://www.youtube.com/watch?v=${i.id.videoId}`, author: i.snippet.channelTitle, publishedAt: i.snippet.publishedAt })) };
+}
+
+const median = (xs: number[]) => { const a = [...xs].sort((x, y) => x - y); return a.length ? (a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2) : 0; };
+
+/** Measured demand for a topic: what comparable Shorts published in the last 90 days actually achieved. */
+export async function youtubeDemand(query: string) {
+  const since = new Date(Date.now() - 90 * 86400_000).toISOString();
+  const s = await youtubeSearch(`${query} #shorts`, 10, { order: 'viewCount', publishedAfter: since, short: true });
+  if (!s.available) return { measured: false as const, query, reason: s.reason };
+  const key = getSecret('YOUTUBE_API_KEY')!;
+  const ids = s.items.map((i: any) => i.videoId);
+  const d = ids.length ? await ytGet(`videos?part=statistics,contentDetails&id=${ids.join(',')}`, key) : { items: [] };
+  spendQuota(1);
+  const stats = new Map<string, any>((d.items || []).map((v: any) => [v.id, v]));
+  const now = Date.now();
+  const videos = s.items.map((i: any) => {
+    const v = stats.get(i.videoId); const views = +(v?.statistics?.viewCount || 0);
+    const ageDays = Math.max(1, (now - Date.parse(i.publishedAt)) / 86400_000);
+    return { title: i.title, channel: i.author, url: i.pageUrl, publishedAt: i.publishedAt, views, viewsPerDay: Math.round(views / ageDays), duration: v?.contentDetails?.duration || null };
+  });
+  const channels = new Set(videos.map((v: any) => v.channel)).size;
+  return { measured: true as const, query, at: new Date().toISOString(), sample: videos.length, medianViews: median(videos.map((v: any) => v.views)), medianViewsPerDay: median(videos.map((v: any) => v.viewsPerDay)), distinctChannels: channels, videos, quotaUnits: 101 };
 }
 
 export async function download(url: string, dest: string) {

@@ -210,3 +210,24 @@ function pickEmphasis(words: string[], emphasis: string[]) {
 const vttTs = (s: number) => toSrtTs(s).replace(',', '.');
 const toSrtTs = (s: number) => { const ms = Math.round(s * 1000); const h = Math.floor(ms / 36e5), m = Math.floor(ms / 6e4) % 60, sec = Math.floor(ms / 1000) % 60; return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`; };
 export const toVtt = (cues: { start: number; end: number; text: string }[]) => 'WEBVTT\n\n' + cues.map(c => `${vttTs(c.start)} --> ${vttTs(c.end)}\n${c.text}\n`).join('\n');
+
+// ---------------------------------------------------------------- pacing: tighten long pauses
+export type Span = { start: number; end: number };
+/** Pauses longer than `maxGap` are shortened to `keep` seconds (leading silence to `lead`).
+ *  Returns the audio ranges to keep plus a time-remapping function for word/segment timestamps. */
+export function silenceCuts(silences: Span[], duration: number, opts: { maxGap?: number; keep?: number; lead?: number } = {}) {
+  const { maxGap = 0.5, keep = 0.32, lead = 0.06 } = opts;
+  const removed: Span[] = [];
+  for (const z of silences) {
+    const end = Math.min(z.end ?? duration, duration);
+    if (z.start <= 0.001) { if (end > lead + 0.02) removed.push({ start: 0, end: end - lead }); continue; }
+    if (end >= duration - 0.01) continue; // trailing silence is cut by the render length anyway
+    if (end - z.start > maxGap) { const mid = (z.start + end) / 2; removed.push({ start: mid - (end - z.start - keep) / 2, end: mid + (end - z.start - keep) / 2 }); }
+  }
+  const keepRanges: Span[] = [];
+  let t = 0;
+  for (const r of removed) { if (r.start > t) keepRanges.push({ start: t, end: r.start }); t = r.end; }
+  if (t < duration) keepRanges.push({ start: t, end: duration });
+  const remap = (x: number) => { let shift = 0; for (const r of removed) { if (x >= r.end) shift += r.end - r.start; else if (x > r.start) { shift += x - r.start; break; } else break; } return +(x - shift).toFixed(3); };
+  return { removed, keep: keepRanges, saved: +removed.reduce((a, r) => a + r.end - r.start, 0).toFixed(3), remap };
+}
