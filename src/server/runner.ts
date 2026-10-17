@@ -2,7 +2,8 @@
 // (running/paused/stopped) is enforced here, not just shown in the UI.
 import { execFile, spawn, ChildProcess } from 'node:child_process';
 import os from 'node:os';
-import { docs, jobs, events, Doc, Job, classify, JobError } from './db';
+import { docs, jobs, events, Doc, Job, classify, JobError, redact } from './db';
+import { getSecret } from './secrets';
 import { getSettings, updateSettings } from './settings';
 import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript } from './pipeline';
 import { notifyEvent, deliverQueued } from './notify';
@@ -203,7 +204,21 @@ async function publish(story: Doc, report: (p: number, d?: string) => void) {
 }
 
 // ------------------------------------------------------------ local worker
-export const LOCAL_WORKER = `local-${os.hostname().split('.')[0]}`;
+// Worker identity: a cloud container sets LV_WORKER_ID (e.g. cloud-worker-1) so every job shows where it ran.
+export const LOCAL_WORKER = process.env.LV_WORKER_ID || `local-${os.hostname().split('.')[0]}`;
+// Process roles: 'all' (desktop app: everything in one process), or split for the cloud:
+// 'web' (API + UI only), 'scheduler' (runner tick, analytics sync, retention, backups), 'worker' (claims and runs jobs).
+export const ROLE = (['all', 'web', 'scheduler', 'worker'].includes(process.env.LV_ROLE || '') ? process.env.LV_ROLE : 'all') as 'all' | 'web' | 'scheduler' | 'worker';
+const has = (r: 'scheduler' | 'worker') => ROLE === 'all' || ROLE === r;
+
+/** Cost guards checked before every claim: global worker pause and the daily render cap. */
+export function claimableKinds(kinds: string[]) {
+  const c = getSettings().cloud;
+  if (c.workersPaused) return [];
+  const today = new Date().toISOString().slice(0, 10);
+  const rendersToday = jobs.list({ limit: 300 }).filter(j => j.kind === 'render' && (j.status === 'done' || j.status === 'running') && (j.started_at || '').startsWith(today)).length;
+  return rendersToday >= c.maxRendersPerDay ? kinds.filter(k => k !== 'render') : kinds;
+}
 const LIGHT = ['discover', 'research', 'script', 'package', 'footage'];
 const HEAVY = ['voice', 'render', 'qc', 'publish'];
 const lanes = { light: null as Job | null, heavy: null as Job | null };
@@ -269,33 +284,80 @@ export function syncAwake() {
 
 export function startLoops() {
   process.on('unhandledRejection', e => console.error(`[service] unhandled rejection: ${(e as any)?.message || e}`));
-  syncAwake();
-  const recovered = jobs.requeueWorker(LOCAL_WORKER);
-  if (recovered) events.log('warn', 'runner', `Recovered ${recovered} job(s) interrupted by the previous shutdown`);
-  setInterval(() => { syncAwake(); tick().catch(e => { try { events.log('error', 'runner', `Tick failed: ${e.message}`); } catch { console.error(`[runner] tick failed: ${e.message}`); } }); }, 15_000);
-  setInterval(heartbeatLocal, 5_000);
-  heartbeatLocal();
-  setInterval(() => {
-    if (!getSettings().runner.useLocal) return;
-    for (const lane of ['light', 'heavy'] as const) {
-      if (lanes[lane]) continue;
-      const job = jobs.claim(LOCAL_WORKER, lane === 'light' ? LIGHT : HEAVY, 'local');
-      if (!job) continue;
-      lanes[lane] = job;
-      heartbeatLocal();
-      const hb = setInterval(() => jobs.progress(job.id, jobs.get(job.id)?.progress ?? 0, undefined, LOCAL_WORKER), 30_000);
-      runJob(job, LOCAL_WORKER).finally(() => { clearInterval(hb); lanes[lane] = null; heartbeatLocal(); });
-    }
-  }, 2_000);
-  setTimeout(() => tick().catch(() => {}), 1500);
-  // Analytics: background sync every 6 h when YouTube is connected (read-only, a few quota units).
-  const analyticsSync = () => import('./analytics').then(a => { const last = a.syncHistory()[0]; if (youtubeStatus().connected && (!last || Date.now() - Date.parse(last.at) > 6 * 3600_000)) return a.syncChannel(); }).catch(() => { /* recorded in sync history */ });
-  setTimeout(analyticsSync, 60_000); setInterval(analyticsSync, 30 * 60_000);
-  const queued = deliverQueued();
-  if (queued) events.log('info', 'notify', `Delivered ${queued} notification(s) queued while the app was closed`);
-  // Retention runs daily only when the owner has enabled automatic deletion.
-  const retain = () => { try { if (getSettings().runner.retentionAuto) applyRetention('schedule'); } catch (e: any) { events.log('error', 'storage', `Retention failed: ${e.message}`); } };
-  setTimeout(retain, 5 * 60_000); setInterval(retain, 24 * 3600_000);
+  events.log('info', 'runner', `Process role: ${ROLE}${ROLE !== 'all' ? ` (worker id ${LOCAL_WORKER})` : ''}`);
+  if (has('scheduler')) {
+    syncAwake();
+    setInterval(() => { syncAwake(); tick().catch(e => { try { events.log('error', 'runner', `Tick failed: ${e.message}`); } catch { console.error(`[runner] tick failed: ${e.message}`); } }); }, 15_000);
+    setTimeout(() => tick().catch(() => {}), 1500);
+    // Analytics: background sync every 6 h when YouTube is connected (read-only, a few quota units).
+    const analyticsSync = () => import('./analytics').then(a => { const last = a.syncHistory()[0]; if (youtubeStatus().connected && (!last || Date.now() - Date.parse(last.at) > 6 * 3600_000)) return a.syncChannel(); }).catch(() => { /* recorded in sync history */ });
+    setTimeout(analyticsSync, 60_000); setInterval(analyticsSync, 30 * 60_000);
+    // Retention runs daily only when the owner has enabled automatic deletion.
+    const retain = () => { try { if (getSettings().runner.retentionAuto) applyRetention('schedule'); } catch (e: any) { events.log('error', 'storage', `Retention failed: ${e.message}`); } };
+    setTimeout(retain, 5 * 60_000); setInterval(retain, 24 * 3600_000);
+    // Off-site backups + deliverable archive (only when object storage is configured and enabled).
+    const offsite = () => import('./objstore').then(o => o.scheduledOffsite()).catch(e => events.log('error', 'storage', `Off-site backup failed: ${e.message}`));
+    setTimeout(offsite, 10 * 60_000); setInterval(offsite, 6 * 3600_000);
+  }
+  if (ROLE === 'all') { const queued = deliverQueued(); if (queued) events.log('info', 'notify', `Delivered ${queued} notification(s) queued while the app was closed`); }
+  if (has('worker')) {
+    // A restarted worker gives back whatever it held: those jobs are re-queued (never lost, never run twice concurrently).
+    const recovered = jobs.requeueWorker(LOCAL_WORKER);
+    if (recovered) events.log('warn', 'runner', `Recovered ${recovered} job(s) interrupted by the previous shutdown of ${LOCAL_WORKER}`);
+    setInterval(heartbeatLocal, 5_000);
+    heartbeatLocal();
+    setInterval(() => {
+      if (!getSettings().runner.useLocal) return;
+      for (const lane of ['light', 'heavy'] as const) {
+        if (lanes[lane]) continue;
+        const job = jobs.claim(LOCAL_WORKER, claimableKinds(lane === 'light' ? LIGHT : HEAVY), 'local');
+        if (!job) continue;
+        lanes[lane] = job;
+        heartbeatLocal();
+        const hb = setInterval(() => jobs.progress(job.id, jobs.get(job.id)?.progress ?? 0, undefined, LOCAL_WORKER), 30_000);
+        runJob(job, LOCAL_WORKER).finally(() => { clearInterval(hb); lanes[lane] = null; heartbeatLocal(); });
+      }
+    }, 2_000);
+  }
+  if (ROLE === 'all') setInterval(() => { hybridPoll().catch(e => events.log('warn', 'workers', `Hybrid worker: ${e.message}`)); }, 20_000);
+}
+
+// ------------------------------------------------------------ hybrid: this Mac works for a remote coordinator
+let hybridBusy = false;
+/** In hybrid mode the Mac claims AI text jobs (research/script) from the cloud coordinator and runs them on local Ollama.
+ *  The stage runs against a temporary local copy of the story; only its output is sent back. */
+export async function hybridPoll(fetchImpl: typeof fetch = fetch) {
+  const c = getSettings().cloud;
+  const token = getSecret('WORKER_AUTH_TOKEN');
+  if (c.mode !== 'hybrid' || !c.coordinatorUrl || !token || c.workersPaused || hybridBusy) return null;
+  hybridBusy = true;
+  const base = c.coordinatorUrl.replace(/\/$/, '');
+  const id = `${LOCAL_WORKER}-hybrid`;
+  const post = async (p: string, body: any) => {
+    const r = await fetchImpl(`${base}/api/worker/${p}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ id, ...body }), signal: AbortSignal.timeout(30_000) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(`${p} ${r.status}: ${redact(String(d.error || ''))}`);
+    return d;
+  };
+  try {
+    await post('heartbeat', { name: `This Mac (hybrid, ${os.hostname().split('.')[0]})`, capabilities: c.hybridKinds, load: os.loadavg()[0] });
+    const { job, story } = await post('claim', { capabilities: c.hybridKinds, target: 'cloud' });
+    if (!job) return null;
+    const tmp = `hyb-${job.id}`;
+    try {
+      docs.put('story', { ...story, id: tmp, status: 'hybrid_temp' });
+      const hb = setInterval(() => post('progress', { jobId: job.id, progress: 50, detail: 'Running on the Mac (local AI)' }).catch(() => {}), 60_000);
+      try { await STAGE_FNS[job.kind as 'research' | 'script'](docs.get('story', tmp)!, () => {}); } finally { clearInterval(hb); }
+      const done = docs.get('story', tmp)!;
+      const output = job.kind === 'script' ? done.scripts[done.scripts.length - 1] : done.research;
+      await post('complete', { jobId: job.id, output });
+      events.log('success', 'workers', `Hybrid: completed ${job.kind} for the cloud coordinator on this Mac`);
+      return job.kind;
+    } catch (e: any) {
+      await post('fail', { jobId: job.id, error: String(e.message).slice(0, 500), errorClass: classify(e) }).catch(() => {});
+      throw e;
+    } finally { docs.remove('story', tmp); }
+  } finally { hybridBusy = false; }
 }
 
 /** Conservative mode: after N consecutive failed jobs (no success in between) pause automation, keep all work, alert. */

@@ -2,9 +2,9 @@
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'node:path';
 import os from 'node:os';
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
-import { docs, jobs, events, kv, uid, DATA_DIR, MEDIA_DIR, backup, scheduleRestore, ErrorClass } from './db';
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync, statfsSync } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { docs, jobs, events, kv, uid, DATA_DIR, MEDIA_DIR, backup, scheduleRestore, ErrorClass, redact } from './db';
 import { getSettings, updateSettings } from './settings';
 import { getSecret, setSecret, secretStatus, SECRET_KEYS } from './secrets';
 import { llmStatus, monthSpend, providerOverview, testProvider, listModels, PROVIDERS, chainFor, TASKS, Provider } from './llm';
@@ -16,7 +16,8 @@ import { syncChannel, channelSummary, retention, insights, validateExperiment, e
 import { youtubeDemand, youtubeQuota, YT_SEARCH_DAILY_LIMIT, commonsSearch, commonsLicense, commonsFileName, rightsForLicense, rightsForAudio, licenseTerms, download } from './sources';
 import { planSound, sfxLibrary, ensureGeneratedSfx, SFX_CATEGORIES, INTENSITIES } from './sfx';
 import { TRANSITION_STYLES } from './edit';
-import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage, zonedToUtc } from './runner';
+import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage, zonedToUtc, ROLE, LOCAL_WORKER } from './runner';
+import { storageConfig, testStorage, offsiteBackup, listObjects, fetchBackup, presign } from './objstore';
 import { lifecycle, LIFECYCLE } from './lifecycle';
 import { notifyEvent, sendEmail, NOTIFY_KINDS } from './notify';
 import { retentionPlan, applyRetention, storageUsage } from './retention';
@@ -32,14 +33,24 @@ const UI_DIR = process.env.LV_UI_DIR || path.join(process.cwd(), 'out');
 const DEV_ORIGINS = process.env.LV_DEV === '1' ? ['http://localhost:3000', 'http://127.0.0.1:3000'] : [];
 
 // Exposed deployments (cloud coordinator) require an admin token; loopback-only desktop use does not.
-const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);
+// LV_REQUIRE_AUTH=1 forces the admin-token check even on loopback (used to test a cloud deployment locally).
+const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST) && process.env.LV_REQUIRE_AUTH !== '1';
 const ADMIN = process.env.LV_ADMIN_TOKEN || '';
 if (!LOOPBACK && ADMIN.length < 24) { console.error('LV_FATAL Refusing to listen on a public interface without LV_ADMIN_TOKEN (24+ chars)'); process.exit(1); }
+// Behind a TLS reverse proxy on the same host (Caddy), trust it for the client IP and https scheme.
+if (process.env.LV_TRUST_PROXY === '1') app.set('trust proxy', 'loopback');
+const authFails = new Map<string, { n: number; until: number }>();
+const safeEq = (a: string, b: string) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
 app.use((req, res, next) => {
-  if (LOOPBACK || req.path === '/api/health' || req.path.startsWith('/api/worker/') || req.path === '/api/youtube/callback') return next();
+  // Desktop (loopback) needs no login. Public deployments: every route except health/readiness, the worker
+  // protocol (its own token) and the OAuth callback (one-time state) requires the admin token.
+  if (LOOPBACK || ['/api/health', '/api/ready', '/api/youtube/callback'].includes(req.path) || req.path.startsWith('/api/worker/')) return next();
+  const ip = req.ip || 'unknown', f = authFails.get(ip);
+  if (f && f.until > Date.now() && f.n >= 10) return res.status(429).json({ error: 'Too many failed sign-in attempts — try again in 15 minutes' });
   const [type, val] = String(req.headers.authorization || '').split(' ');
-  const ok = (type === 'Bearer' && val === ADMIN) || (type === 'Basic' && Buffer.from(val || '', 'base64').toString().split(':').slice(1).join(':') === ADMIN);
-  if (ok) return next();
+  const ok = (type === 'Bearer' && safeEq(val || '', ADMIN)) || (type === 'Basic' && safeEq(Buffer.from(val || '', 'base64').toString().split(':').slice(1).join(':'), ADMIN));
+  if (ok) { authFails.delete(ip); return next(); }
+  if (type) authFails.set(ip, { n: (f && f.until > Date.now() ? f.n : 0) + 1, until: Date.now() + 15 * 60_000 });
   res.setHeader('WWW-Authenticate', 'Basic realm="Luxury Vault"');
   res.status(401).json({ error: 'Authentication required' });
 });
@@ -53,7 +64,9 @@ app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
   }
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && origin && origin !== `http://${req.headers.host}` && !DEV_ORIGINS.includes(origin)) return res.status(403).json({ error: 'Cross-origin request refused' });
+  // Compare hosts, not schemes: behind a TLS proxy the browser origin is https:// while this service sees http.
+  const sameHost = (() => { try { return new URL(origin || '').host === req.headers.host; } catch { return false; } })();
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && origin && !sameHost && !DEV_ORIGINS.includes(origin)) return res.status(403).json({ error: 'Cross-origin request refused' });
   next();
 });
 app.use('/api/assets/upload', express.raw({ type: () => true, limit: '4gb' }));
@@ -73,7 +86,17 @@ const getTools = async () => (toolCache ??= await tools());
 
 const slim = (x: any) => ({ id: x.id, title: x.package?.title || x.title, status: x.status, phase: phase(x, jobs.list({ storyId: x.id, limit: 1 })[0]), category: x.category, slot: x.slot, score: x.score, stage: nextStage(x), thumbnail: x.package?.thumbnail || x.research?.sources?.find((s: any) => s.image)?.image || null, publication: x.publication, blockedReason: x.blockedReason, qc: x.qc?.[0] ? { verdict: x.qc[0].verdict, score: x.qc[0].score } : null, updatedAt: x.updatedAt, createdAt: x.createdAt });
 
-app.get('/api/health', h(() => ({ ok: true, app: 'luxury-vault', pid: process.pid, dataDir: DATA_DIR })));
+app.get('/api/health', h(() => ({ ok: true, app: 'luxury-vault', role: ROLE, ...(LOOPBACK ? { pid: process.pid, dataDir: DATA_DIR } : {}) })));
+// Readiness: can this instance actually do its job right now (database writable, disk space, tools for its role)?
+app.get('/api/ready', h(async (_req, res) => {
+  const checks: Record<string, any> = {};
+  try { kv.set('ready_probe', { at: Date.now() }); checks.database = 'ok'; } catch (e: any) { checks.database = `error: ${e.message}`; }
+  try { const st = statfsSync(DATA_DIR); const freeGb = (st.bavail * st.bsize) / 1e9; checks.diskFreeGb = +freeGb.toFixed(1); if (freeGb < 2) checks.disk = 'low'; } catch { checks.disk = 'unknown'; }
+  if (ROLE === 'all' || ROLE === 'worker') { const t = await getTools(); checks.ffmpeg = t.ffmpeg ? 'ok' : 'missing'; checks.textRenderer = t.textRenderer ? 'ok' : 'missing'; checks.kokoro = kokoroStatus().installed ? 'ok' : 'missing'; }
+  const ok = checks.database === 'ok' && checks.disk !== 'low' && checks.ffmpeg !== 'missing' && checks.textRenderer !== 'missing';
+  if (!ok) res.status(503);
+  return { ok, role: ROLE, checks };
+}));
 
 app.get('/api/overview', h(async () => {
   const all = docs.list('story');
@@ -742,6 +765,47 @@ app.get('/api/calendar', h(req => {
     unscheduled: all.filter(st => !st.slot && !st.publication && ['in_production', 'awaiting_approval', 'approved', 'blocked'].includes(st.status)).map(entry),
     states: LIFECYCLE,
   };
+}));
+// ---- Cloud operation: mode, where jobs run, connectivity tests, off-site storage, kill switches, cost estimate
+const cloudCost = () => {
+  const c = getSettings().cloud as any;
+  const month = new Date().toISOString().slice(0, 7);
+  const remoteJobs = jobs.list({ limit: 2000 }).filter(j => j.worker && !j.worker.startsWith('local-') && (j.started_at || '').startsWith(month) && j.finished_at);
+  const hours = remoteJobs.reduce((a, j) => a + (Date.parse(j.finished_at!) - Date.parse(j.started_at!)) / 3600_000, 0);
+  return { month, remoteJobHours: +hours.toFixed(2), estimatedComputeUsd: c.computeUsdPerHour ? +(hours * c.computeUsdPerHour).toFixed(2) : null, fixedMonthlyUsd: c.fixedMonthlyUsd ?? null, budgetUsd: c.monthlyComputeBudgetUsd, actualBilling: 'Not connected — check your hosting provider’s billing page; this is an estimate from job durations' };
+};
+app.get('/api/cloud', h(() => {
+  const s = getSettings(), c = s.cloud as any;
+  const ws = docs.list('worker').map(w => ({ id: w.id, name: w.name, type: w.type, location: w.type === 'local' ? (String(w.id).startsWith('local-') ? 'this Mac' : 'this instance') : 'remote', status: Date.now() - Date.parse(w.lastSeen) > 60_000 ? 'offline' : w.status, lastSeen: w.lastSeen, current: w.current || [], capabilities: w.capabilities }));
+  const live = jobs.list({ limit: 200 }).filter(j => j.status === 'queued' || j.status === 'running').map(j => ({ id: j.id, kind: j.kind, status: j.status, worker: j.worker, storyId: j.story_id, attempts: j.attempts, startedAt: j.started_at }));
+  return { mode: c.mode, role: ROLE, thisWorker: LOCAL_WORKER, coordinatorUrl: c.coordinatorUrl, workersPaused: c.workersPaused, externalAiKill: !!(s.llm as any).externalKill, maxRendersPerDay: c.maxRendersPerDay, hybridKinds: c.hybridKinds,
+    storage: { endpoint: c.storage.endpoint, bucket: c.storage.bucket, region: c.storage.region, configured: !!storageConfig(), backups: c.storage.backups, archiveDeliverables: c.storage.archiveDeliverables, backupKeep: c.storage.backupKeep, lastTest: kv.get('storage_test', null as any) },
+    coordinatorTest: kv.get('coordinator_test', null as any), workers: ws, jobs: live, cost: cloudCost() };
+}));
+app.post('/api/cloud/test', h(async () => {
+  const c = getSettings().cloud as any;
+  if (!c.coordinatorUrl) throw new Error('No coordinator URL configured');
+  const token = getSecret('CLOUD_ADMIN_TOKEN');
+  const base = c.coordinatorUrl.replace(/\/$/, '');
+  const probe = async (p: string, auth: boolean) => { const t0 = Date.now(); try { const r = await fetch(base + p, { headers: auth && token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(15000) }); return { status: r.status, ms: Date.now() - t0, body: await r.json().catch(() => null) }; } catch (e: any) { return { status: 0, ms: Date.now() - t0, error: redact(String(e.message)) }; } };
+  const out = { at: new Date().toISOString(), health: await probe('/api/health', false), ready: await probe('/api/ready', false), authenticated: token ? await probe('/api/cloud', true) : { status: 0, error: 'No CLOUD_ADMIN_TOKEN saved' } };
+  const result = { ...out, ok: out.health.status === 200 && out.ready.status === 200 && out.authenticated.status === 200 };
+  kv.set('coordinator_test', result);
+  return result;
+}));
+app.post('/api/cloud/storage/test', h(async () => { const r = { ...(await testStorage()), at: new Date().toISOString() }; kv.set('storage_test', r); events.log(r.ok ? 'success' : 'warn', 'storage', `Object storage test: ${r.status}${(r as any).error ? ` — ${(r as any).error}` : ''}`); return r; }));
+app.post('/api/cloud/backup', h(async () => { const cfg = storageConfig(); if (!cfg) throw new Error('Object storage is not configured'); return offsiteBackup(cfg, (getSettings().cloud as any).storage.backupKeep || 14); }));
+app.get('/api/cloud/backups', h(async () => { const cfg = storageConfig(); if (!cfg) return []; return (await listObjects(cfg, 'backups/')).sort((a, b) => b.key.localeCompare(a.key)); }));
+app.post('/api/cloud/backups/fetch', h(async req => { const cfg = storageConfig(); if (!cfg) throw new Error('Object storage is not configured'); const file = await fetchBackup(cfg, String(req.body.key || '')); return { file: path.basename(file), path: file, note: 'Downloaded. Use Restore in Diagnostics & backup to apply it on next launch.' }; }));
+app.get('/api/cloud/download', h(req => { const cfg = storageConfig(); if (!cfg) throw new Error('Object storage is not configured'); const key = String(req.query.key || ''); if (!/^deliverables\/[\w-]+\/v\d+\/[\w.-]+$/.test(key)) throw new Error('Only archived deliverables can be downloaded'); return { url: presign(cfg, key, 3600), expiresInSeconds: 3600 }; }));
+app.post('/api/cloud/controls', h(req => {
+  const b = req.body, patch: any = {};
+  if ('workersPaused' in b) patch.cloud = { workersPaused: !!b.workersPaused };
+  if ('externalAiKill' in b) patch.llm = { externalKill: !!b.externalAiKill };
+  if (!Object.keys(patch).length) throw new Error('Nothing to change');
+  updateSettings(patch);
+  events.log('warn', 'ops', `Kill switch: ${'workersPaused' in b ? `workers ${b.workersPaused ? 'paused' : 'resumed'}` : ''}${'externalAiKill' in b ? ` paid AI ${b.externalAiKill ? 'blocked' : 'allowed'}` : ''}`);
+  return { ok: true };
 }));
 // ---- Notifications (with real delivery outcomes), storage & retention
 app.get('/api/notifications', h(() => docs.list('notification').slice(0, 60)));

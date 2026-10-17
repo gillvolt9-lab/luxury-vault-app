@@ -33,7 +33,7 @@ export const DEFAULT_SETTINGS = {
   // AI routing. External providers are off until the owner saves a key AND enables them (data leaves the Mac).
   llm: { provider: 'ollama' as 'ollama' | 'openai' | 'gemini' | 'nvidia', model: 'qwen3.5:9b', openaiModel: 'gpt-4o-mini', geminiModel: 'gemini-2.5-flash', nvidiaModel: 'meta/llama-3.3-70b-instruct', ollamaUrl: 'http://127.0.0.1:11434',
     enabled: { openai: false, gemini: false, nvidia: false } as Record<string, boolean>, routes: { research: 'default', script: 'default', package: 'default', analysis: 'default' } as Record<string, string>,
-    fallback: false, timeoutSec: 180, maxRetries: 2 },
+    fallback: false, timeoutSec: 180, maxRetries: 2, externalKill: false },
   // Kokoro am_adam is the channel voice. macOS `say` is only a labelled, opt-in fallback (QC blocks it by default).
   voice: { provider: 'kokoro' as 'kokoro' | 'macos_say', kokoroVoice: 'am_adam', kokoroSpeed: 1.0, fallback: 'block' as 'block' | 'macos_say', voice: 'Daniel', rate: 175, targetLufs: -14, requireKokoro: true },
   captions: { theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 4, maxChars: 26, burnIn: true, safeBottomPct: 22, safeTopPct: 12, safeRightPct: 14, fontSize: 64, font: 'Avenir Next Demi Bold', textColor: '#F5F5F5', highlightColor: '#E9C46A', highlight: true, panelOpacity: 0.45, minSyncPct: 0.85 },
@@ -47,6 +47,11 @@ export const DEFAULT_SETTINGS = {
   // Publication is a dry run until the owner explicitly authorizes live uploads.
   publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null, maxUploadsPerDay: 3 },
   qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4 },
+  // Cloud operation. mode: local = this Mac only; hybrid = a remote coordinator owns queue/schedule and this Mac
+  // contributes local AI work; cloud = this instance is the always-on coordinator. Nothing is provisioned from here.
+  cloud: { mode: 'local' as 'local' | 'hybrid' | 'cloud', coordinatorUrl: '', workersPaused: false, maxRendersPerDay: 6, computeUsdPerHour: 0, fixedMonthlyUsd: 0, monthlyComputeBudgetUsd: 20,
+    storage: { endpoint: '', bucket: '', region: 'auto', backups: false, archiveDeliverables: false, backupKeep: 14 } as Record<string, any>,
+    hybridKinds: ['research', 'script'] as string[] },
   // Music bed: 'auto' uses a cleared library track tagged "music" (none → narration only).
   // musicLufs = bed loudness before ducking (≈12 LU under the -14 LUFS voice in pauses); the bed ducks further under speech.
   editor: { music: 'auto' as 'auto' | 'manual' | 'off', musicLufs: -26,
@@ -92,6 +97,14 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   if (!['next_free_slot', 'unschedule'].includes(r.missedSlotPolicy)) throw new Error('Invalid missed-slot policy');
   if (!['pause', 'continue'].includes(r.failurePolicy)) throw new Error('Invalid failure policy');
   for (const [k, lo, hi] of [['failureThreshold', 1, 20], ['retentionDays', 7, 365]] as const) { const v = Number((r as any)[k]); if (!Number.isInteger(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); (r as any)[k] = v; }
+  const cl = cur.cloud;
+  if (!['local', 'hybrid', 'cloud'].includes(cl.mode)) throw new Error('cloud.mode must be local, hybrid or cloud');
+  if (cl.coordinatorUrl && !/^https:\/\/[^\s/]+(\/[^\s]*)?$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/[^\s]*)?$/.test(cl.coordinatorUrl)) throw new Error('Coordinator URL must be https:// (or http://localhost for testing)');
+  for (const [k, lo, hi] of [['maxRendersPerDay', 0, 100], ['computeUsdPerHour', 0, 50], ['fixedMonthlyUsd', 0, 5000], ['monthlyComputeBudgetUsd', 0, 5000]] as const) { const v = Number(cl[k]); if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); cl[k] = v; }
+  if (patch.cloud?.storage) cl.storage = { ...(getSettings().cloud as any).storage, ...patch.cloud.storage };
+  if (cl.storage.endpoint && !/^https:\/\/[^\s]+$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(cl.storage.endpoint)) throw new Error('Storage endpoint must be https://');
+  if (cl.storage.bucket && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(cl.storage.bucket)) throw new Error('Invalid bucket name');
+  if (!Array.isArray(cl.hybridKinds) || !cl.hybridKinds.every((k: string) => ['discover', 'research', 'script'].includes(k))) throw new Error('hybridKinds may only include discover, research, script');
   const nt = cur.notifications;
   if (nt.emailTo && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(nt.emailTo)) throw new Error('Invalid notification email address');
   if (nt.emailFrom && !/^[^<>]*<?[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+>?$/.test(nt.emailFrom)) throw new Error('Invalid sender address');

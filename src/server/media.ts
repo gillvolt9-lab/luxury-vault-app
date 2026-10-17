@@ -23,7 +23,7 @@ export async function probe(file: string) {
   const { stdout } = await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]);
   const j = JSON.parse(stdout);
   const v = j.streams.find((s: any) => s.codec_type === 'video'), a = j.streams.find((s: any) => s.codec_type === 'audio');
-  return { duration: +j.format.duration || 0, size: +j.format.size || 0, video: v ? { codec: v.codec_name, width: v.width, height: v.height, fps: v.r_frame_rate } : null, audio: a ? { codec: a.codec_name, sampleRate: +a.sample_rate, channels: a.channels } : null };
+  return { duration: +j.format.duration || 0, videoDuration: v?.duration ? +v.duration : null, audioDuration: a?.duration ? +a.duration : null, size: +j.format.size || 0, video: v ? { codec: v.codec_name, width: v.width, height: v.height, fps: v.r_frame_rate } : null, audio: a ? { codec: a.codec_name, sampleRate: +a.sample_rate, channels: a.channels } : null };
 }
 
 /** Run ffmpeg reporting 0-100 progress against an expected duration. */

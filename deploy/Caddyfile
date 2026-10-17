@@ -1,0 +1,11 @@
+# Replace with your domain (an A record pointing at the server). Caddy obtains and renews TLS automatically.
+vault.example.com {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+	}
+	reverse_proxy web:8080
+}

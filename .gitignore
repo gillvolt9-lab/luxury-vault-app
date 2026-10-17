@@ -47,3 +47,5 @@ next-env.d.ts
 /data/bin/
 /data/backups/
 /site/.vercel/
+deploy/.env
+!deploy/.env.example

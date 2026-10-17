@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 
 const SERVICE = 'com.luxuryvault.app';
-export const SECRET_KEYS = ['OPENAI_API_KEY', 'GEMINI_API_KEY', 'NVIDIA_API_KEY', 'RESEND_API_KEY', 'PEXELS_API_KEY', 'YOUTUBE_API_KEY', 'YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET', 'YOUTUBE_REFRESH_TOKEN', 'WORKER_AUTH_TOKEN'] as const;
+export const SECRET_KEYS = ['OPENAI_API_KEY', 'GEMINI_API_KEY', 'NVIDIA_API_KEY', 'RESEND_API_KEY', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'CLOUD_ADMIN_TOKEN', 'PEXELS_API_KEY', 'YOUTUBE_API_KEY', 'YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET', 'YOUTUBE_REFRESH_TOKEN', 'WORKER_AUTH_TOKEN'] as const;
 export type SecretKey = typeof SECRET_KEYS[number];
 
 const cache = new Map<string, string | null>();

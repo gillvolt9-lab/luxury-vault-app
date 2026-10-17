@@ -1,0 +1,37 @@
+# Single small VPS: Caddy (HTTPS) → web; scheduler and worker as separate processes on one durable volume.
+# Usage on the server:  cp .env.example .env  (fill in)  →  docker compose up -d --build
+services:
+  web:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    image: luxury-vault:latest
+    env_file: .env
+    environment: { LV_ROLE: web, LV_TRUST_PROXY: "1" }
+    volumes: [lvdata:/data]
+    restart: unless-stopped
+    expose: ["8080"]
+  scheduler:
+    image: luxury-vault:latest
+    env_file: .env
+    environment: { LV_ROLE: scheduler, LV_HOST: 127.0.0.1 }
+    volumes: [lvdata:/data]
+    restart: unless-stopped
+    depends_on: [web]
+  worker:
+    image: luxury-vault:latest
+    env_file: .env
+    environment: { LV_ROLE: worker, LV_HOST: 127.0.0.1, LV_WORKER_ID: cloud-worker-1 }
+    volumes: [lvdata:/data]
+    restart: unless-stopped
+    depends_on: [web]
+    # Rendering is CPU-bound; cap it so the web UI stays responsive.
+    cpus: "3.0"
+    mem_limit: 6g
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddydata:/data]
+    restart: unless-stopped
+    depends_on: [web]
+volumes:
+  lvdata: {}
+  caddydata: {}

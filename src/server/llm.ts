@@ -64,6 +64,7 @@ async function callOnce(p: Provider, messages: any[], opts: CallOpts, test = fal
     return { text: d.message?.content || '', model, inTok: d.prompt_eval_count || 0, outTok: d.eval_count || 0, usd: 0, ms: Date.now() - t0 };
   }
   const key = providerKey(p);
+  if ((getSettings().llm as any).externalKill) throw new JobError('Paid AI kill switch is on — external providers are blocked', 'permanent');
   if (!test && !enabled(p)) throw new JobError(`${PROVIDER_INFO[p].name} is not enabled in Settings → AI providers`, 'permanent');
   if (!key) throw new JobError(`${PROVIDER_INFO[p].name} has no API key saved`, 'auth');
   // Budgets apply to real work; a connection test is a ~10-token request.

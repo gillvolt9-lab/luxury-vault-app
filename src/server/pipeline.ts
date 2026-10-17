@@ -368,6 +368,7 @@ async function materialize(story: Doc, cand: any): Promise<{ file: string; kind:
 }
 
 // ---------------------------------------------------------------- render
+const SHOT_PAD = 0.1;
 const CAPTION_COLORS: Record<string, string> = { gold: '#E9C46A', white: '#F5F5F5', rose: '#EBB4A6' };
 
 /** The shot list this story will render with (fresh plan + stored user edits). */
@@ -439,7 +440,10 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
   };
   let idx = 0;
   for (const [n, shot] of shots.entries()) {
-    const len = shot.duration + (n < shots.length - 1 ? shot.transitionDur : 0);
+    // +0.1 s (3 frames) of padding: at 30 fps a shot can round down by a frame, and if the incoming shot ends before its
+    // transition does, xfade stops joining and every later frame restarts at t=0 (the muxer then drops them — a silent
+    // truncation of the video track). The padding is discarded by xfade; offsets and total length are unchanged.
+    const len = shot.duration + (n < shots.length - 1 ? shot.transitionDur : 0) + SHOT_PAD;
     const { cand, mat } = await resolve(shot.candidateId);
     const second = shot.layout === 'split' ? await resolve(shot.secondaryId) : null;
     const kind: 'image' | 'video' | 'card' = mat?.kind || 'card';
@@ -563,6 +567,8 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
   await ffmpeg(args, nar.duration, pct => report(10 + pct * 0.88, `Encoding ${Math.round(pct)}%`));
   const p = await probe(out);
   const integrity = { durationOk: Math.abs(p.duration - nar.duration) < 1, hasVideo: !!p.video, hasAudio: !!p.audio, resolutionOk: p.video?.width === W && p.video?.height === H };
+  const vCover = (p.videoDuration ?? p.duration) >= nar.duration - 0.25;
+  if (!vCover) throw new JobError(`Render integrity: video track is ${(p.videoDuration ?? 0).toFixed(2)}s but the narration is ${nar.duration.toFixed(2)}s`, 'quality');
   if (!integrity.hasVideo || !integrity.hasAudio) throw new Error('Output integrity check failed: missing stream');
   if (Object.keys(failCount).length) { const cur = docs.get('story', story.id)!; docs.put('story', { id: story.id, footage: { ...cur.footage, candidates: cur.footage.candidates.map((c: any) => failCount[c.id] ? { ...c, downloadFailures: failCount[c.id], lastDownloadError: assetErrors.find(e => e.candidateId === c.id)?.error } : c) } }); }
   const transitions = [...new Set(shots.slice(0, -1).map(x => x.transition))];
@@ -588,6 +594,9 @@ export async function qc(story: Doc, report: Report) {
   add('Technical', 'Encoding', p.video?.codec === 'h264' && p.audio?.codec === 'aac' && p.video.width === r.width && p.video.height === r.height ? 'pass' : 'fail', `${p.video?.codec}/${p.audio?.codec} ${p.video?.width}×${p.video?.height} @ ${p.video?.fps} (expected h264/aac ${r.width}×${r.height})`);
   add('Technical', 'Output integrity', p.video && p.audio ? 'pass' : 'fail', `${p.video?.width}×${p.video?.height} ${p.video?.codec}, ${p.audio?.codec}, ${p.duration.toFixed(1)}s`, p, 15);
   add('Technical', 'Duration', p.duration <= 60 || r.profile === 'landscape' ? 'pass' : 'fail', `${p.duration.toFixed(1)}s${r.profile === 'shorts' ? ' (Shorts limit 60s)' : ''}`);
+  // The container length follows the audio; the picture must cover the whole narration too (no truncated video track).
+  const vDur = p.videoDuration ?? p.duration, aDur = p.audioDuration ?? p.duration;
+  add('Technical', 'Video covers narration', aDur - vDur > 0.25 ? 'fail' : 'pass', aDur - vDur > 0.25 ? `Video track ends at ${vDur.toFixed(2)}s but audio runs to ${aDur.toFixed(2)}s — the last ${(aDur - vDur).toFixed(1)}s have no picture` : `Video ${vDur.toFixed(2)}s, audio ${aDur.toFixed(2)}s`, { vDur, aDur }, 15);
   report(30, 'Scanning for black, frozen frames and silence');
   const d = await defects(file);
   add('Visual', 'Black frames', d.black.length ? 'fail' : 'pass', d.black.length ? `${d.black.length} black interval(s)` : 'None detected', d.black, 12);
