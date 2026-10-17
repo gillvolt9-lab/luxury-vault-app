@@ -70,7 +70,7 @@ export function redact(s: string) {
     .replace(/\b(key|token|secret|client_secret|access_token|refresh_token|code|password)=([^&\s"']+)/gi, '$1=[redacted]')
     .replace(/("(?:access_token|refresh_token|client_secret|id_token)"\s*:\s*")[^"]+"/gi, '$1[redacted]"')
     .replace(/Bearer\s+[\w\-.~+/]+=*/g, 'Bearer [redacted]')
-    .replace(/\b(sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|nvapi-[A-Za-z0-9_-]{12,})/g, '[redacted-key]')
+    .replace(/\bnvapi-[A-Za-z0-9_-]{12,}/g, '[redacted]')
     .replace(/\bya29\.[\w\-]+/g, '[redacted]')
     .replace(/\bsk-[A-Za-z0-9_-]{10,}/g, '[redacted]')
     .replace(/\bAIza[\w-]{30,}/g, '[redacted]');
@@ -220,7 +220,10 @@ export const events = {
 export const kv = {
   get<T>(key: string, fallback: T): T {
     const r = sql.prepare('SELECT value FROM kv WHERE key=?').get(key) as any;
-    return r ? { ...fallback as any, ...JSON.parse(r.value) } : fallback;
+    if (!r) return fallback;
+    const v = JSON.parse(r.value);
+    // Objects merge over the fallback (new default fields); arrays and scalars come back as stored.
+    return v && typeof v === 'object' && !Array.isArray(v) && fallback && typeof fallback === 'object' && !Array.isArray(fallback) ? { ...fallback as any, ...v } : v;
   },
   set(key: string, value: any) {
     sql.prepare('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, JSON.stringify(value));

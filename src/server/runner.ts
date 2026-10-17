@@ -287,6 +287,9 @@ export function startLoops() {
     }
   }, 2_000);
   setTimeout(() => tick().catch(() => {}), 1500);
+  // Analytics: background sync every 6 h when YouTube is connected (read-only, a few quota units).
+  const analyticsSync = () => import('./analytics').then(a => { const last = a.syncHistory()[0]; if (youtubeStatus().connected && (!last || Date.now() - Date.parse(last.at) > 6 * 3600_000)) return a.syncChannel(); }).catch(() => { /* recorded in sync history */ });
+  setTimeout(analyticsSync, 60_000); setInterval(analyticsSync, 30 * 60_000);
 }
 
 export function setRunnerState(state: 'running' | 'paused' | 'stopped', by = 'user') {

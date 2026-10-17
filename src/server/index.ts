@@ -12,6 +12,7 @@ import { tools, voices, narrate, probe, run, kokoroStatus, kokoroSynthesize, nor
 import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, mediaPath, currentScript, editPlan, scenePlan, render as renderStage } from './pipeline';
 import { MOTIONS, TRANSITIONS, validateEdit, sectionTimes } from './edit';
 import { planBatch, HOOK_STYLES } from './strategy';
+import { syncChannel, channelSummary, retention, insights, validateExperiment, evaluateExperiment } from './analytics';
 import { youtubeDemand, youtubeQuota, YT_SEARCH_DAILY_LIMIT, commonsSearch, commonsLicense, commonsFileName, rightsForLicense, rightsForAudio, licenseTerms, download } from './sources';
 import { planSound, sfxLibrary, ensureGeneratedSfx, SFX_CATEGORIES, INTENSITIES } from './sfx';
 import { TRANSITION_STYLES } from './edit';
@@ -669,6 +670,22 @@ app.post('/api/youtube/sync', h(async () => {
 }));
 
 // ---------------------------------------------------------------- analytics
+// ---- Channel analytics (measured), retention, closed-loop insights, experiment ledger
+app.post('/api/analytics/sync', h(async () => syncChannel({ force: false })));
+app.get('/api/analytics/channel', h(req => { const days = Number(req.query.days) || 28; if (![7, 28, 90, 180, 365].includes(days)) throw new Error('days must be 7, 28, 90, 180 or 365'); return channelSummary(days); }));
+app.get('/api/analytics/retention/:videoId', h(async req => retention(P(req, 'videoId'))));
+app.get('/api/analytics/insights', h(() => insights()));
+app.get('/api/experiments', h(() => docs.list('experiment').map(x => ({ ...x, live: evaluateExperiment(x) }))));
+app.post('/api/experiments', h(req => { const e = validateExperiment(req.body); const x = docs.put('experiment', { ...e, status: 'open' }); events.log('info', 'analytics', `Experiment opened: ${e.hypothesis}`); return x; }));
+app.patch('/api/experiments/:id', h(req => {
+  const x = docs.get('experiment', P(req, 'id')); if (!x) throw notFound('Experiment');
+  const patch: any = {};
+  if ('conclusion' in req.body) patch.conclusion = String(req.body.conclusion || '').slice(0, 1000);
+  if (req.body.status === 'concluded') { patch.status = 'concluded'; patch.observed = evaluateExperiment(x); }
+  if (req.body.status === 'open') patch.status = 'open';
+  for (const k of ['variantVideos', 'controlVideos']) if (k in req.body) patch[k] = validateExperiment({ ...x, ...req.body })[k as 'variantVideos'];
+  return docs.put('experiment', { id: x.id, ...patch });
+}));
 app.get('/api/analytics', h(() => {
   const all = docs.list('story');
   const done = jobs.list({ status: 'done', limit: 500 });

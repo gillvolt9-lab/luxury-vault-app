@@ -107,7 +107,7 @@ export async function setThumbnail(videoId: string, jpg: string) {
 export async function videos(ids: string[]) {
   if (!ids.length) return [];
   const d = await api(`${API}/youtube/v3/videos?part=status,statistics,snippet,contentDetails&id=${ids.join(',')}`);
-  return (d.items || []).map((v: any) => ({ id: v.id, title: v.snippet.title, publishedAt: v.snippet.publishedAt, privacyStatus: v.status.privacyStatus, uploadStatus: v.status.uploadStatus, publishAt: v.status.publishAt || null, views: +(v.statistics.viewCount || 0), likes: +(v.statistics.likeCount || 0), comments: +(v.statistics.commentCount || 0), thumbnail: v.snippet.thumbnails?.high?.url }));
+  return (d.items || []).map((v: any) => ({ id: v.id, title: v.snippet.title, publishedAt: v.snippet.publishedAt, privacyStatus: v.status.privacyStatus, uploadStatus: v.status.uploadStatus, publishAt: v.status.publishAt || null, views: +(v.statistics.viewCount || 0), likes: +(v.statistics.likeCount || 0), comments: +(v.statistics.commentCount || 0), thumbnail: v.snippet.thumbnails?.high?.url, durationSec: isoDuration(v.contentDetails?.duration) }));
 }
 
 /** Per-video retention & subscriber conversion via YouTube Analytics API. */
@@ -141,3 +141,6 @@ export async function channelVideos(max = 200) {
   for (let i = 0; i < ids.length; i += 50) out.push(...await videos(ids.slice(i, i + 50)));
   return { channel: ch.items?.[0]?.statistics || null, videos: out };
 }
+
+/** ISO-8601 duration (PT1M5S) → seconds. */
+export function isoDuration(d?: string) { const m = d?.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/); return m ? (+(m[1] || 0)) * 86400 + (+(m[2] || 0)) * 3600 + (+(m[3] || 0)) * 60 + (+(m[4] || 0)) : null; }

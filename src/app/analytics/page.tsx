@@ -3,11 +3,14 @@ import Link from 'next/link';
 import { TrendingUp, AlertTriangle, Lightbulb } from 'lucide-react';
 import { useApi, fmt, STAGE_LABEL } from '@/lib/api';
 import { Page, Card, Async, Empty, Notice, Stat, Progress, Badge, Thumb } from '@/components/ui';
+import { ChannelAnalytics } from '@/components/ChannelAnalytics';
 
 export default function AnalyticsPage() {
   const q = useApi<any>('/api/analytics', 30000);
   return (
-    <Page title="Analytics & Growth" subtitle="Production health from your own pipeline, and audience performance from YouTube once videos are synced.">
+    <Page title="Analytics & Growth" subtitle="Measured channel performance from the YouTube Analytics API, what it suggests, your experiments, and production health.">
+      <ChannelAnalytics />
+      <h2 className="text-[15px] font-semibold mt-6 mb-3">Production health</h2>
       <Async q={q} rows={8}>{d => (
         <div className="space-y-4">
           <Notice tone="info">Sources: views, likes and comments from the YouTube Data API; watch time, retention and subscriber change from the YouTube Analytics API. Impressions and click-through rate are not exposed by these APIs and are shown in YouTube Studio only. “n/a” means the metric was not returned — never zero.</Notice>
