@@ -1,5 +1,6 @@
 'use client';
 import { Providers } from '@/components/Providers';
+import { Alerts, Reliability } from '@/components/Reliability';
 import { useState } from 'react';
 import { KeyRound, Check } from 'lucide-react';
 import { api, useApi } from '@/lib/api';
@@ -45,12 +46,8 @@ export default function SettingsPage() {
               <Field label="Music level" hint="Bed loudness before ducking; the narration is mastered to -14 LUFS"><select className="input" value={st.editor.musicLufs} onChange={e => save('editor', { musicLufs: +e.target.value })}>{[-20, -22, -24, -26, -28, -30, -34, -38].map(v => <option key={v} value={v}>{v} LUFS{v === -26 ? ' (default)' : v >= -22 ? ' (prominent)' : v <= -34 ? ' (subtle)' : ''}</option>)}</select></Field>
             </div>
           </Card>
-          <Card title="Notifications" subtitle="Native macOS notifications">
-            <div className="space-y-3">
-              {[['native', 'Enable notifications'], ['onFailure', 'Failures and blocked videos'], ['onApproval', 'Video ready for approval'], ['onPublish', 'Uploaded / published']].map(([k, l]) => (
-                <div key={k} className="flex items-center justify-between"><span className="text-[12.5px]">{l}</span><Toggle checked={st.notifications[k]} disabled={k !== 'native' && !st.notifications.native} onChange={v => save('notifications', { [k]: v })} /></div>))}
-            </div>
-          </Card>
+          <Alerts st={st} save={save} secrets={secrets.data} />
+          <Reliability st={st} save={save} />
         </div>
       )}</Async>
     </Page>

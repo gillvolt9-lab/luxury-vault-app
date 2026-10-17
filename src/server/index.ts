@@ -18,6 +18,8 @@ import { planSound, sfxLibrary, ensureGeneratedSfx, SFX_CATEGORIES, INTENSITIES 
 import { TRANSITION_STYLES } from './edit';
 import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage, zonedToUtc } from './runner';
 import { lifecycle, LIFECYCLE } from './lifecycle';
+import { notifyEvent, sendEmail, NOTIFY_KINDS } from './notify';
+import { retentionPlan, applyRetention, storageUsage } from './retention';
 import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
 import { applyPronunciations, analyzeScript, tokens, toSrt, toVtt } from './text';
 
@@ -587,6 +589,8 @@ const workerAuth = (req: Request) => {
   const t = getSecret('WORKER_AUTH_TOKEN');
   if (!t || req.headers.authorization !== `Bearer ${t}`) throw Object.assign(new Error('Invalid worker token'), { status: 401 });
 };
+// Remote workers raise alerts here; the Mac shows them when it is next running (queued delivery).
+app.post('/api/worker/notify', h(req => { workerAuth(req); const { kind, title, message, storyId } = req.body; if (!(NOTIFY_KINDS as readonly string[]).includes(kind) || !title || !message) throw new Error('kind, title and message required'); return notifyEvent(kind, String(title).slice(0, 120), String(message).slice(0, 1000), { storyId, queuedFromRemote: true }); }));
 app.post('/api/worker/heartbeat', h(req => { workerAuth(req); const { id, name, capabilities, load } = req.body; if (!id) throw new Error('id required'); return docs.put('worker', { id, name: name || id, type: 'remote', status: 'online', capabilities, load, lastSeen: new Date().toISOString() }); }));
 // Remote worker protocol. Every call is token-authenticated; a job is owned by exactly one worker
 // under a renewable 5-minute lease, and progress/complete/fail from a non-owner are refused (409).
@@ -721,6 +725,13 @@ app.get('/api/calendar', h(req => {
     states: LIFECYCLE,
   };
 }));
+// ---- Notifications (with real delivery outcomes), storage & retention
+app.get('/api/notifications', h(() => docs.list('notification').slice(0, 60)));
+app.post('/api/notifications/test', h(async () => { const r = await sendEmail('Test alert', 'This is a test email from Luxury Vault. If you can read it, email alerts work.'); events.log(r.status === 'sent' ? 'success' : 'warn', 'notify', `Test email: ${r.status}${(r as any).error ? ` — ${(r as any).error}` : ''}`); return r; }));
+app.post('/api/notifications/read', h(() => { for (const n of docs.list('notification').filter(x => !x.read)) docs.put('notification', { id: n.id, read: true }); return { ok: true }; }));
+app.get('/api/storage', h(() => { const plan = retentionPlan(); return { usage: storageUsage(), retention: { days: plan.days, auto: getSettings().runner.retentionAuto, candidates: plan.candidates, bytes: plan.bytes, keptCount: plan.kept.length, kept: plan.kept.slice(0, 50) } }; }));
+app.post('/api/storage/retention/apply', h(req => { if (req.body.confirm !== 'DELETE OLD RENDERS') throw new Error('Confirmation phrase required'); return applyRetention('owner'); }));
+app.post('/api/stories/:id/protect', h(req => { const st = story(P(req, 'id')); return docs.put('story', { id: st.id, protected: !!req.body.protected }); }));
 app.get('/api/analytics', h(() => {
   const all = docs.list('story');
   const done = jobs.list({ status: 'done', limit: 500 });

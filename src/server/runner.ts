@@ -5,6 +5,8 @@ import os from 'node:os';
 import { docs, jobs, events, Doc, Job, classify, JobError } from './db';
 import { getSettings, updateSettings } from './settings';
 import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript } from './pipeline';
+import { notifyEvent, deliverQueued } from './notify';
+import { applyRetention } from './retention';
 import { youtubeStatus, startUpload, finishUpload, setThumbnail, videos } from './youtube';
 import { statSync } from 'node:fs';
 
@@ -46,11 +48,8 @@ export function upcomingSlots(from = new Date(), daysAhead = 14) {
 function weekKey(at: Date, tz: string) { const p = tzParts(at, tz); const d = new Date(Date.UTC(p.y, p.m - 1, p.d)); d.setUTCDate(d.getUTCDate() - ((p.wd + 6) % 7)); return d.toISOString().slice(0, 10); }
 
 // ------------------------------------------------------------ notifications
-export function notify(title: string, message: string, kind: 'onFailure' | 'onPublish' | 'onApproval') {
-  const n = getSettings().notifications;
-  if (!n.native || !n[kind] || process.platform !== 'darwin') return;
-  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  execFile('osascript', ['-e', `display notification "${esc(message)}" with title "Luxury Vault" subtitle "${esc(title)}"`], () => {});
+export function notify(title: string, message: string, kind: 'onFailure' | 'onPublish' | 'onApproval' | 'onPause' | 'onSystem', storyId?: string) {
+  notifyEvent(kind, title, message, { storyId }); // recorded with real per-channel delivery results
 }
 
 // ------------------------------------------------------------ story state
@@ -246,6 +245,7 @@ async function runJobInner(job: Job, worker: string) {
       const st = sid && docs.get('story', sid);
       // Stages that fail permanently block the story immediately, with the classified reason.
       if (st && ['in_production', 'approved'].includes(st.status)) blockStory(st, `${job.kind} failed [${cls}]: ${e.message}`, job.kind);
+      applyFailurePolicy();
     }
   }
 }
@@ -291,6 +291,24 @@ export function startLoops() {
   // Analytics: background sync every 6 h when YouTube is connected (read-only, a few quota units).
   const analyticsSync = () => import('./analytics').then(a => { const last = a.syncHistory()[0]; if (youtubeStatus().connected && (!last || Date.now() - Date.parse(last.at) > 6 * 3600_000)) return a.syncChannel(); }).catch(() => { /* recorded in sync history */ });
   setTimeout(analyticsSync, 60_000); setInterval(analyticsSync, 30 * 60_000);
+  const queued = deliverQueued();
+  if (queued) events.log('info', 'notify', `Delivered ${queued} notification(s) queued while the app was closed`);
+  // Retention runs daily only when the owner has enabled automatic deletion.
+  const retain = () => { try { if (getSettings().runner.retentionAuto) applyRetention('schedule'); } catch (e: any) { events.log('error', 'storage', `Retention failed: ${e.message}`); } };
+  setTimeout(retain, 5 * 60_000); setInterval(retain, 24 * 3600_000);
+}
+
+/** Conservative mode: after N consecutive failed jobs (no success in between) pause automation, keep all work, alert. */
+export function applyFailurePolicy() {
+  const r = getSettings().runner;
+  if (r.failurePolicy !== 'pause' || r.state !== 'running') return false;
+  const recent = jobs.list({ limit: 50 }).filter(j => j.status === 'done' || j.status === 'failed').sort((a, b) => (b.finished_at || '').localeCompare(a.finished_at || ''));
+  let streak = 0; for (const j of recent) { if (j.status !== 'failed') break; streak++; }
+  if (streak < r.failureThreshold) return false;
+  setRunnerState('paused', 'failure-policy');
+  events.log('error', 'runner', `Automation paused after ${streak} consecutive failed jobs — work is preserved; fix the cause and resume`);
+  notify('Automation paused', `${streak} jobs failed in a row (latest: ${recent[0]?.kind}: ${String(recent[0]?.error || '').slice(0, 120)}). Nothing was deleted; resume from the Runner when ready.`, 'onPause');
+  return true;
 }
 
 export function setRunnerState(state: 'running' | 'paused' | 'stopped', by = 'user') {

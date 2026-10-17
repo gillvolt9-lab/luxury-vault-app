@@ -23,7 +23,7 @@ export const DEFAULT_SETTINGS = {
     missedSlotPolicy: 'next_free_slot' as 'next_free_slot' | 'unschedule',
     // After this many failed jobs in a row: 'pause' stops the runner and alerts (work is kept); 'continue' skips the story.
     failurePolicy: 'pause' as 'pause' | 'continue', failureThreshold: 3,
-    retentionDays: 30,
+    retentionDays: 30, retentionAuto: false, // owner turns automatic deletion on after reviewing the plan
   },
   goals: {
     topics: ['luxury watches', 'supercars', 'luxury hotels', 'superyachts', 'private islands', 'haute couture', 'fine jewelry', 'luxury real estate'],
@@ -42,7 +42,8 @@ export const DEFAULT_SETTINGS = {
     channelName: 'Luxury Vault',
   },
   pronunciations: { 'Patek Philippe': 'Pah-tek Fill-eep', 'Hermès': 'Air-mez', 'Porsche': 'Por-shuh', 'Lamborghini': 'Lam-bor-ghee-nee' } as Record<string, string>,
-  notifications: { native: true, onFailure: true, onPublish: true, onApproval: true },
+  // Email goes through Resend (key in Keychain) only when enabled with a recipient.
+  notifications: { native: true, onFailure: true, onPublish: true, onApproval: true, onPause: true, onSystem: true, email: false, emailTo: '', emailFrom: '' },
   // Publication is a dry run until the owner explicitly authorizes live uploads.
   publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null, maxUploadsPerDay: 3 },
   qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4 },
@@ -91,6 +92,9 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   if (!['next_free_slot', 'unschedule'].includes(r.missedSlotPolicy)) throw new Error('Invalid missed-slot policy');
   if (!['pause', 'continue'].includes(r.failurePolicy)) throw new Error('Invalid failure policy');
   for (const [k, lo, hi] of [['failureThreshold', 1, 20], ['retentionDays', 7, 365]] as const) { const v = Number((r as any)[k]); if (!Number.isInteger(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); (r as any)[k] = v; }
+  const nt = cur.notifications;
+  if (nt.emailTo && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(nt.emailTo)) throw new Error('Invalid notification email address');
+  if (nt.emailFrom && !/^[^<>]*<?[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+>?$/.test(nt.emailFrom)) throw new Error('Invalid sender address');
   const pb = cur.publishing;
   if (!['dry_run', 'live'].includes(pb.mode) || !['private', 'unlisted', 'public'].includes(pb.privacy)) throw new Error('Invalid publishing settings');
   if (patch.publishing && 'mode' in patch.publishing) {
