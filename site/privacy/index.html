@@ -75,7 +75,7 @@
       <table>
         <thead><tr><th>Data</th><th>Location on your Mac</th></tr></thead>
         <tbody>
-          <tr><td>OAuth refresh token, OAuth client ID and secret, and API keys you enter (Pexels, YouTube Data API, and optionally OpenAI)</td><td>macOS Keychain, under the service name <code>com.luxuryvault.app</code></td></tr>
+          <tr><td>OAuth refresh token, OAuth client ID and secret, and API keys you enter (Pexels, YouTube Data API, and optionally OpenAI)</td><td>macOS Keychain, under the service name <code>com.luxuryvault.app</code>. (If you start the app’s service manually with these values set as environment variables, they are read from the environment instead and are not written to the Keychain.)</td></tr>
           <tr><td>Short-lived Google access tokens</td><td>Kept in memory only while the app runs; never written to disk</td></tr>
           <tr><td>Connected channel’s ID, name, avatar URL and subscriber count; uploaded videos’ IDs, URLs, status and statistics; analytics figures; production projects; settings; audit log</td><td>Local SQLite database in <code>~/Library/Application Support/com.luxuryvault.app.main/</code></td></tr>
           <tr><td>Rendered videos, narration, thumbnails and downloaded licensed footage</td><td><code>~/Library/Application Support/com.luxuryvault.app.main/media/</code></td></tr>

@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "dev:service": "npm run build:server && LV_PORT=3199 node server-dist/server.cjs",
+    "dev:service": "npm run build:server && LV_DEV=1 LV_PORT=3199 node server-dist/server.cjs",
     "build": "next build",
     "build:server": "esbuild src/server/index.ts --bundle --platform=node --target=node22 --format=cjs --outfile=server-dist/server.cjs --log-level=warning",
     "build:native-assets": "node scripts/prepare-native.mjs",

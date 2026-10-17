@@ -31,6 +31,10 @@ test('health and CSRF guard', async () => {
   assert.equal((await call('/api/health')).body.ok, true);
   const r = await call('/api/runner/pause', {}, { Origin: 'https://evil.example' });
   assert.equal(r.status, 403);
+  const dev = await call('/api/runner/pause', {}, { Origin: 'http://localhost:3000' });
+  assert.equal(dev.status, 403, 'dev-server origin is refused outside LV_DEV mode');
+  const read = await fetch(base + '/api/settings', { headers: { Origin: 'http://localhost:3000' } });
+  assert.equal(read.headers.get('access-control-allow-origin'), null, 'no CORS grant outside dev mode');
 });
 
 test('worker endpoints require the worker token', async () => {

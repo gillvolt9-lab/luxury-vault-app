@@ -155,7 +155,7 @@ export async function tick() {
     if (!st.qc?.[0]?.verdict?.startsWith('PASS') || st.qc[0].renderVersion !== st.renders?.[0]?.version) { blockStory(st, 'Publication refused: no passing QC report for the current render', 'publish'); continue; }
     if (live && !yt.connected) { blockStory(st, 'YouTube is not connected — cannot publish', 'publish'); continue; }
     if (live && yt.needsReauth) { blockStory(st, `YouTube authorization expired — reconnect the channel (${yt.reauthReason})`, 'publish'); continue; }
-    jobs.enqueue(st.id, 'publish', { maxAttempts: s.maxAttempts, target: 'local' });
+    jobs.enqueue(st.id, 'publish', { maxAttempts: Math.min(3, s.maxAttempts), target: 'local' }); // publish retries are always capped
   }
 }
 
@@ -176,6 +176,10 @@ async function publish(story: Doc, report: (p: number, d?: string) => void) {
     events.log('info', 'publish', `Dry run: would upload “${pk.title}” (${(size / 1e6).toFixed(1)} MB, ${pubSettings.privacy}). Nothing was sent to YouTube.`, story.id);
     return;
   }
+  // Hard cap on live uploads per rolling 24h: a scheduling bug can never flood the channel.
+  const since = Date.now() - 864e5;
+  const recent = docs.list('story').filter(x => x.id !== story.id && x.publication?.videoId && Date.parse(x.publication.uploadedAt) > since).length;
+  if (recent >= pubSettings.maxUploadsPerDay) throw new JobError(`Daily upload cap reached (${recent}/${pubSettings.maxUploadsPerDay} in 24h) — not uploading`, 'permanent');
   report(5, 'Starting upload session');
   let session = story.publication?.uploadSession;
   if (!session) {

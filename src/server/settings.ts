@@ -35,7 +35,7 @@ export const DEFAULT_SETTINGS = {
   pronunciations: { 'Patek Philippe': 'Pah-tek Fill-eep', 'Hermès': 'Air-mez', 'Porsche': 'Por-shuh', 'Lamborghini': 'Lam-bor-ghee-nee' } as Record<string, string>,
   notifications: { native: true, onFailure: true, onPublish: true, onApproval: true },
   // Publication is a dry run until the owner explicitly authorizes live uploads.
-  publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null },
+  publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null, maxUploadsPerDay: 3 },
   qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4 },
 };
 export type Settings = typeof DEFAULT_SETTINGS;
@@ -73,7 +73,11 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
     pb.authorizedAt = pb.mode === 'live' ? new Date().toISOString() : null;
     pb.authorizedBy = pb.mode === 'live' ? 'owner (settings)' : null;
   }
-  delete pb.confirm;
+  // Public visibility is a separate, deliberate decision from enabling live uploads.
+  if (patch.publishing && patch.publishing.privacy === 'public' && patch.publishing.confirmPublic !== 'ALLOW PUBLIC VIDEOS') throw new Error('Public visibility needs explicit confirmation');
+  const cap = Number(pb.maxUploadsPerDay);
+  if (!Number.isInteger(cap) || cap < 1 || cap > 20) throw new Error('maxUploadsPerDay must be 1-20');
+  delete pb.confirm; delete pb.confirmPublic;
   kv.set('settings', cur);
   events.log('info', 'settings', `Settings updated: ${Object.keys(patch).join(', ')}`, undefined, patch.runner ? { runner: patch.runner } : undefined);
   return getSettings();

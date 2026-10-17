@@ -91,18 +91,24 @@ function KeyRow({ k, label, hint, status, onDone }: any) {
 function Publishing({ st, save }: any) {
   const [confirm, setConfirm] = useState(false);
   const [phrase, setPhrase] = useState('');
+  const [publicConfirm, setPublicConfirm] = useState(false);
+  const [publicPhrase, setPublicPhrase] = useState('');
   const p = st.publishing;
   return (
     <Card title="Publishing" subtitle="Nothing reaches YouTube until you authorize live uploads" actions={<Badge tone={p.mode === 'live' ? 'ok' : 'rose'}>{p.mode === 'live' ? 'Live uploads' : 'Dry run'}</Badge>}>
       <div className="space-y-4">
         {p.mode === 'live' ? <Notice tone="warn">Live uploads authorized {p.authorizedAt ? new Date(p.authorizedAt).toLocaleString() : ''}. Approved videos upload at their slot with the privacy below.</Notice>
           : <Notice tone="info">Dry run: at each slot the runner validates exactly what it would upload, records it, and marks the story “Dry run”. It never contacts YouTube or reports a video as published.</Notice>}
-        <Field label="Upload privacy" hint="Public videos with a future slot are uploaded private and released by YouTube at the slot."><Segmented value={p.privacy} onChange={v => save('publishing', { privacy: v })} options={[{ id: 'private', label: 'Private' }, { id: 'unlisted', label: 'Unlisted' }, { id: 'public', label: 'Public' }]} /></Field>
+        <Field label="Upload privacy" hint="Public videos with a future slot are uploaded private and released by YouTube at the slot."><Segmented value={p.privacy} onChange={v => v === 'public' ? setPublicConfirm(true) : save('publishing', { privacy: v })} options={[{ id: 'private', label: 'Private' }, { id: 'unlisted', label: 'Unlisted' }, { id: 'public', label: 'Public' }]} /></Field>
         {p.mode === 'live' ? <Button variant="danger" onClick={() => save('publishing', { mode: 'dry_run' })}>Return to dry run</Button> : <Button variant="primary" onClick={() => setConfirm(true)}>Authorize live uploads…</Button>}
       </div>
       <Modal open={confirm} onClose={() => setConfirm(false)} title="Authorize live YouTube uploads" footer={<><Button variant="ghost" onClick={() => setConfirm(false)}>Cancel</Button><Button variant="danger" disabled={phrase !== 'AUTHORIZE LIVE UPLOADS'} onClick={async () => { await save('publishing', { mode: 'live', confirm: phrase }); setConfirm(false); setPhrase(''); }}>Authorize</Button></>}>
         <p className="text-ink-2 mb-3">Approved videos that passed QC will be uploaded to your connected channel automatically at their slots, with privacy “{p.privacy}”. The authorization is recorded in the audit log.</p>
         <Field label="Type AUTHORIZE LIVE UPLOADS to confirm"><input className="input font-mono" value={phrase} onChange={e => setPhrase(e.target.value)} autoFocus /></Field>
+      </Modal>
+      <Modal open={publicConfirm} onClose={() => setPublicConfirm(false)} title="Make uploads public" footer={<><Button variant="ghost" onClick={() => setPublicConfirm(false)}>Cancel</Button><Button variant="danger" disabled={publicPhrase !== 'ALLOW PUBLIC VIDEOS'} onClick={async () => { await save('publishing', { privacy: 'public', confirmPublic: publicPhrase }); setPublicConfirm(false); setPublicPhrase(''); }}>Allow public videos</Button></>}>
+        <p className="text-ink-2 mb-3">Approved videos will become visible to everyone at their slot (scheduled uploads are held private until then). At most {p.maxUploadsPerDay} live uploads are allowed per 24 hours.</p>
+        <Field label="Type ALLOW PUBLIC VIDEOS to confirm"><input className="input font-mono" value={publicPhrase} onChange={e => setPublicPhrase(e.target.value)} autoFocus /></Field>
       </Modal>
     </Card>
   );

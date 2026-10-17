@@ -18,7 +18,8 @@ const app = express();
 const PORT = Number(process.env.LV_PORT || 3199);
 const HOST = process.env.LV_HOST || '127.0.0.1';
 const UI_DIR = process.env.LV_UI_DIR || path.join(process.cwd(), 'out');
-const DEV_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'];
+// The Next dev server (UI on :3000) may call the service only when explicitly running in dev mode.
+const DEV_ORIGINS = process.env.LV_DEV === '1' ? ['http://localhost:3000', 'http://127.0.0.1:3000'] : [];
 
 // Exposed deployments (cloud coordinator) require an admin token; loopback-only desktop use does not.
 const LOOPBACK = ['127.0.0.1', 'localhost', '::1'].includes(HOST);

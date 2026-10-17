@@ -34,7 +34,7 @@ before(async () => {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   Object.assign(process.env, { LV_GOOGLE_OAUTH_BASE: base, LV_YOUTUBE_API_BASE: base, LV_YOUTUBE_ANALYTICS_BASE: base, YOUTUBE_CLIENT_ID: 'cid', YOUTUBE_CLIENT_SECRET: 'csecret', YOUTUBE_REFRESH_TOKEN: '1//refresh' });
   mod = { ...(await import('../src/server/db')), ...(await import('../src/server/settings')), ...(await import('../src/server/runner')) };
-  mod.updateSettings({ notifications: { native: false }, publishing: { mode: 'live', privacy: 'public', confirm: 'AUTHORIZE LIVE UPLOADS' } });
+  mod.updateSettings({ notifications: { native: false }, publishing: { mode: 'live', privacy: 'public', confirm: 'AUTHORIZE LIVE UPLOADS', confirmPublic: 'ALLOW PUBLIC VIDEOS', maxUploadsPerDay: 20 } });
 });
 after(() => server.close());
 
@@ -92,4 +92,18 @@ test('revoked credentials are classified as auth, not retried, and flag reconnec
   const s = mod.docs.get('story', st.id);
   assert.equal(s.status, 'blocked'); assert.match(s.blockedReason, /auth/);
   assert.notEqual(s.publication?.status, 'published_public');
+});
+
+test('daily upload cap stops further live uploads without retrying', async () => {
+  mode = 'ok'; completed = false;
+  const yt = await import('../src/server/youtube'); yt.__resetToken(); process.env.YOUTUBE_REFRESH_TOKEN = '1//refresh';
+  const { kv } = await import('../src/server/db'); kv.set('youtube_reauth', { needed: false, reason: '' });
+  mod.updateSettings({ publishing: { maxUploadsPerDay: 2 } });
+  const st = approvedStory(); // two uploads already happened in this file
+  const posts = calls.filter(c => c === 'POST /upload/youtube/v3/videos').length;
+  const job = await publishOnce(st.id);
+  assert.equal(job.status, 'failed'); assert.equal(job.attempts, 1);
+  assert.match(job.error, /Daily upload cap/);
+  assert.equal(calls.filter(c => c === 'POST /upload/youtube/v3/videos').length, posts, 'no upload attempted');
+  assert.equal(mod.docs.get('story', st.id).status, 'blocked');
 });
