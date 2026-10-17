@@ -1,0 +1,238 @@
+// Automated Channel Runner: scheduler tick + local worker. The runner state
+// (running/paused/stopped) is enforced here, not just shown in the UI.
+import { execFile } from 'node:child_process';
+import os from 'node:os';
+import { docs, jobs, events, Doc, Job } from './db';
+import { getSettings, updateSettings } from './settings';
+import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript } from './pipeline';
+import { youtubeStatus, upload, setThumbnail, videos } from './youtube';
+
+// ------------------------------------------------------------ timezone-safe slot math
+function tzParts(at: Date, timeZone: string) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', weekday: 'short' }).formatToParts(at).map(x => [x.type, x.value]));
+  return { y: +p.year, m: +p.month, d: +p.day, h: +p.hour, mi: +p.minute, s: +p.second, wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday) };
+}
+/** Wall-clock time in `timeZone` → UTC Date (DST-safe: re-checks offset after the first guess). */
+export function zonedToUtc(y: number, m: number, d: number, h: number, mi: number, timeZone: string) {
+  let guess = Date.UTC(y, m - 1, d, h, mi);
+  for (let i = 0; i < 2; i++) {
+    const p = tzParts(new Date(guess), timeZone);
+    const off = Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi) - guess;
+    guess = Date.UTC(y, m - 1, d, h, mi) - off;
+  }
+  return new Date(guess);
+}
+/** Upcoming publication slots honoring days, timezone and weekly cap. */
+export function upcomingSlots(from = new Date(), daysAhead = 14) {
+  const r = getSettings().runner;
+  const out: Date[] = [];
+  const perWeek = new Map<string, number>();
+  for (let i = 0; i <= daysAhead; i++) {
+    const day = tzParts(new Date(from.getTime() + i * 864e5), r.timezone);
+    if (!r.days.includes(day.wd)) continue;
+    for (const slot of r.slots) {
+      const [h, mi] = slot.split(':').map(Number);
+      const at = zonedToUtc(day.y, day.m, day.d, h, mi, r.timezone);
+      if (at <= from) continue;
+      const wk = weekKey(at, r.timezone);
+      if ((perWeek.get(wk) || 0) >= r.videosPerWeek) continue;
+      perWeek.set(wk, (perWeek.get(wk) || 0) + 1);
+      out.push(at);
+    }
+  }
+  return out.sort((a, b) => +a - +b);
+}
+function weekKey(at: Date, tz: string) { const p = tzParts(at, tz); const d = new Date(Date.UTC(p.y, p.m - 1, p.d)); d.setUTCDate(d.getUTCDate() - ((p.wd + 6) % 7)); return d.toISOString().slice(0, 10); }
+
+// ------------------------------------------------------------ notifications
+export function notify(title: string, message: string, kind: 'onFailure' | 'onPublish' | 'onApproval') {
+  const n = getSettings().notifications;
+  if (!n.native || !n[kind] || process.platform !== 'darwin') return;
+  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  execFile('osascript', ['-e', `display notification "${esc(message)}" with title "Luxury Vault" subtitle "${esc(title)}"`], () => {});
+}
+
+// ------------------------------------------------------------ story state
+export const ACTIVE = ['in_production', 'awaiting_approval', 'approved'];
+
+export function blockStory(story: Doc, reason: string) {
+  if (story.blockedReason === reason) return;
+  docs.put('story', { id: story.id, status: 'blocked', blockedReason: reason, blockedFrom: story.status });
+  events.log('error', 'runner', `Blocked: ${reason}`, story.id);
+  notify(story.title, `Blocked — ${reason}`, 'onFailure');
+}
+
+/** Apply the outcome of a finished stage to story status (approval gates). */
+function afterStage(storyId: string, stage: Stage) {
+  const s = getSettings().runner;
+  const story = docs.get('story', storyId)!;
+  if (stage === 'qc') {
+    const rep = story.qc?.[0];
+    if (rep && !rep.verdict.startsWith('PASS')) blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`);
+  }
+  if (stage === 'package') {
+    const rep = story.qc?.[0];
+    const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore;
+    docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString() } } : {}) });
+    events.log('info', 'runner', auto ? 'Auto-approved after QC PASS' : 'Awaiting human approval', storyId);
+    if (!auto) notify(story.title, 'Ready for your approval', 'onApproval');
+  }
+}
+
+// ------------------------------------------------------------ tick
+let lastDiscover = 0;
+export async function tick() {
+  const s = getSettings().runner;
+  const reaped = jobs.reapStale(5 * 60_000);
+  if (reaped) events.log('warn', 'runner', `Requeued ${reaped} job(s) from unresponsive workers`);
+  if (s.state !== 'running') return;
+
+  const stories = docs.list('story');
+  const now = new Date();
+  // 1. Failed-slot recovery: a slot passed before the video was ready → move to the next free slot.
+  const taken = new Set(stories.filter(x => x.slot && x.status !== 'published').map(x => x.slot));
+  for (const st of stories.filter(x => x.slot && ACTIVE.includes(x.status) && Date.parse(x.slot) < now.getTime() - 10 * 60_000 && !x.publication)) {
+    const free = upcomingSlots(now).find(d => !taken.has(d.toISOString()));
+    docs.put('story', { id: st.id, slot: free?.toISOString() || null, missedSlots: [...(st.missedSlots || []), st.slot] });
+    events.log('warn', 'runner', `Missed slot ${st.slot}; rescheduled to ${free?.toISOString() || 'unscheduled'}`, st.id);
+    notify(st.title, 'Missed its slot and was rescheduled', 'onFailure');
+    if (free) taken.add(free.toISOString());
+  }
+  // 2. Fill slots whose production window has opened.
+  const active = stories.filter(x => ACTIVE.includes(x.status));
+  const horizon = now.getTime() + (s.prepHours + 1) * 36e5;
+  for (const slot of upcomingSlots(now)) {
+    if (slot.getTime() > horizon || active.length >= s.maxActive) break;
+    if (taken.has(slot.toISOString())) continue;
+    const idle = active.find(x => !x.slot && x.status === 'in_production');
+    const pick = idle || stories.filter(x => x.status === 'idea' && !x.rejected).sort((a, b) => (b.pinned ? 1000 : 0) + b.score - ((a.pinned ? 1000 : 0) + a.score))[0];
+    if (!pick) {
+      if (s.autoDiscover && Date.now() - lastDiscover > 30 * 60_000) { lastDiscover = Date.now(); jobs.enqueue('_system', 'discover'); events.log('info', 'runner', 'Idea inbox empty — discovery queued'); }
+      break;
+    }
+    docs.put('story', { id: pick.id, status: 'in_production', slot: slot.toISOString(), productionStartedAt: pick.productionStartedAt || now.toISOString() });
+    events.log('info', 'runner', `Assigned to slot ${slot.toISOString()}`, pick.id);
+    taken.add(slot.toISOString());
+    if (!idle) active.push(pick);
+  }
+  // 3. Advance in-production stories one stage at a time.
+  for (const st of docs.list('story').filter(x => x.status === 'in_production')) {
+    const stage = nextStage(st);
+    if (!stage || stage === 'publish') continue;
+    const latest = jobs.list({ storyId: st.id }).find(j => j.kind === stage);
+    const failed = latest?.status === 'failed' ? latest : null;
+    if (failed) { blockStory(st, `${stage} failed after ${failed.attempts} attempt(s): ${failed.error}`); continue; }
+    if (stage === 'script' && st.research?.claims?.every((c: any) => c.review === 'pending' || c.review === 'rejected')) { blockStory(st, 'No research claims passed review'); continue; }
+    if (jobs.enqueue(st.id, stage, { maxAttempts: s.maxAttempts, target: stage === 'research' || stage === 'script' || stage === 'package' ? 'any' : 'local' })) {
+      events.log('info', 'runner', `Queued ${stage}`, st.id);
+    }
+  }
+  // 4. Publish approved videos ahead of their slot (YouTube holds them private until publishAt).
+  const yt = youtubeStatus();
+  for (const st of docs.list('story').filter(x => x.status === 'approved' && x.slot && !x.publication)) {
+    if (Date.parse(st.slot) - now.getTime() > 6 * 36e5) continue;
+    if (!yt.connected) { blockStory(st, 'YouTube is not connected — cannot publish'); continue; }
+    jobs.enqueue(st.id, 'publish', { maxAttempts: s.maxAttempts, target: 'local' });
+  }
+}
+
+// ------------------------------------------------------------ publish stage
+async function publish(story: Doc, report: (p: number, d?: string) => void) {
+  if (story.publication?.videoId) return; // idempotent: never upload twice
+  const r = story.renders?.[0], pk = story.package;
+  if (!r || !pk) throw new Error('Nothing to publish');
+  if (story.status !== 'approved') throw new Error('Story is not approved');
+  report(10, 'Uploading to YouTube');
+  const tags = pk.hashtags.filter((h: any) => h.relevant).map((h: any) => h.tag);
+  const res = await upload(mediaPath(r.file), { title: pk.title, description: pk.description, tags, publishAt: story.slot });
+  docs.put('story', { id: story.id, publication: { videoId: res.videoId, url: `https://youtu.be/${res.videoId}`, uploadedAt: new Date().toISOString(), privacyStatus: res.privacyStatus, publishAt: res.publishAt, reconciled: false } });
+  report(80, 'Setting thumbnail');
+  const thumbErr = pk.thumbnail ? await setThumbnail(res.videoId, mediaPath(pk.thumbnail)) : null;
+  report(90, 'Reconciling with YouTube');
+  const [v] = await videos([res.videoId]);
+  docs.put('story', { id: story.id, status: 'published', publication: { ...docs.get('story', story.id)!.publication, reconciled: !!v, uploadStatus: v?.uploadStatus, thumbnailError: thumbErr } });
+  events.log('success', 'publish', `Uploaded to YouTube as ${res.videoId} (${res.publishAt ? `scheduled ${res.publishAt}` : res.privacyStatus})`, story.id);
+  notify(story.title, res.publishAt ? 'Uploaded and scheduled on YouTube' : 'Published to YouTube', 'onPublish');
+}
+
+// ------------------------------------------------------------ local worker
+export const LOCAL_WORKER = `local-${os.hostname().split('.')[0]}`;
+const LIGHT = ['discover', 'research', 'script', 'package', 'footage'];
+const HEAVY = ['voice', 'render', 'qc', 'publish'];
+const lanes = { light: null as Job | null, heavy: null as Job | null };
+
+export async function runJob(job: Job, worker: string) {
+  const report = (p: number, d?: string) => jobs.progress(job.id, p, d);
+  const label = `${job.kind}${job.story_id !== '_system' ? '' : ' (system)'}`;
+  try {
+    if (job.kind === 'discover') await discover(report);
+    else {
+      const story = docs.get('story', job.story_id);
+      if (!story) throw Object.assign(new Error('Story no longer exists'), { fatal: true });
+      if (job.kind === 'publish') await publish(story, report);
+      else await STAGE_FNS[job.kind as Exclude<Stage, 'publish'>](story, report);
+    }
+    if (jobs.get(job.id)?.status === 'cancelled') return;
+    jobs.finish(job.id, worker);
+    if (job.story_id !== '_system' && STAGES.includes(job.kind as Stage)) {
+      afterStage(job.story_id, job.kind as Stage);
+      // Manually started stories keep chaining while the runner is paused (never when stopped).
+      const st = docs.get('story', job.story_id);
+      const state = getSettings().runner.state;
+      if (st?.chain && st.status === 'in_production' && state === 'paused') { const ns = nextStage(st); if (ns && ns !== 'publish') jobs.enqueue(st.id, ns); }
+    }
+  } catch (e: any) {
+    const fatal = e.fatal || /not connected|not configured|No verified claims|not approved/i.test(e.message);
+    jobs.fail(job.id, e.message, !fatal);
+    events.log('error', job.kind, `${label} failed: ${e.message}`, job.story_id === '_system' ? undefined : job.story_id);
+    const after = jobs.get(job.id);
+    if (after?.status === 'failed') notify(docs.get('story', job.story_id)?.title || label, `${job.kind} failed: ${e.message.slice(0, 80)}`, 'onFailure');
+  }
+}
+
+function heartbeatLocal() {
+  const cpus = os.cpus().length;
+  docs.put('worker', { id: LOCAL_WORKER, name: `This Mac (${os.hostname().split('.')[0]})`, type: 'local', status: lanes.light || lanes.heavy ? 'busy' : getSettings().runner.useLocal ? 'online' : 'disabled', capabilities: [...LIGHT, ...HEAVY], load: +(os.loadavg()[0] / cpus).toFixed(2), memFreeGb: +(os.freemem() / 1e9).toFixed(1), current: [lanes.light, lanes.heavy].filter(Boolean).map(j => ({ id: j!.id, kind: j!.kind, storyId: j!.story_id })), lastSeen: new Date().toISOString(), platform: `${os.platform()} ${os.arch()}` });
+}
+
+export function startLoops() {
+  setInterval(() => { tick().catch(e => events.log('error', 'runner', `Tick failed: ${e.message}`)); }, 15_000);
+  setInterval(heartbeatLocal, 5_000);
+  heartbeatLocal();
+  setInterval(() => {
+    if (!getSettings().runner.useLocal) return;
+    for (const lane of ['light', 'heavy'] as const) {
+      if (lanes[lane]) continue;
+      const job = jobs.claim(LOCAL_WORKER, lane === 'light' ? LIGHT : HEAVY, 'local');
+      if (!job) continue;
+      lanes[lane] = job;
+      heartbeatLocal();
+      const hb = setInterval(() => jobs.progress(job.id, jobs.get(job.id)?.progress ?? 0), 30_000);
+      runJob(job, LOCAL_WORKER).finally(() => { clearInterval(hb); lanes[lane] = null; heartbeatLocal(); });
+    }
+  }, 2_000);
+  setTimeout(() => tick().catch(() => {}), 1500);
+}
+
+export function setRunnerState(state: 'running' | 'paused' | 'stopped', by = 'user') {
+  updateSettings({ runner: { state } });
+  let cancelled = 0;
+  if (state === 'stopped') cancelled = jobs.cancelQueued();
+  events.log(state === 'running' ? 'success' : 'warn', 'runner', `Runner ${state} by ${by}${cancelled ? ` — ${cancelled} queued job(s) cancelled` : ''}`);
+  return { state, cancelled };
+}
+
+/** Why each active story is (not) moving — surfaced in the runner UI. */
+export function explain(story: Doc) {
+  const s = getSettings().runner;
+  if (story.status === 'blocked') return story.blockedReason;
+  if (story.status === 'awaiting_approval') return 'Waiting for human approval (approval rule: manual or QC not a clean PASS)';
+  if (story.status === 'approved') return story.slot ? (youtubeStatus().connected ? `Uploads within 6h of slot` : 'YouTube not connected') : 'Approved but has no slot';
+  if (s.state !== 'running') return `Runner is ${s.state} — no automatic progress`;
+  const live = jobs.list({ storyId: story.id }).find(j => j.status === 'queued' || j.status === 'running');
+  if (live?.status === 'running') return `${live.kind} running on ${live.worker} (${live.progress}%)`;
+  if (live?.status === 'queued') return live.not_before && Date.parse(live.not_before) > Date.now() ? `${live.kind} retrying after backoff (${live.error})` : !s.useLocal ? `${live.kind} queued — local worker disabled` : `${live.kind} queued`;
+  return `Next: ${nextStage(story) ?? 'complete'}`;
+}
+
+export { currentScript };

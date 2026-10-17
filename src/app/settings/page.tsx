@@ -1,0 +1,82 @@
+'use client';
+import { useState } from 'react';
+import { KeyRound, Check } from 'lucide-react';
+import { api, useApi } from '@/lib/api';
+import { Page, Card, Button, ActionButton, Badge, Async, Field, Toggle, Segmented, ChipEditor, useToast, Notice } from '@/components/ui';
+
+const KEYS = [
+  { k: 'OPENAI_API_KEY', label: 'OpenAI API key', hint: 'Only needed if you switch the AI provider to OpenAI' },
+  { k: 'PEXELS_API_KEY', label: 'Pexels API key', hint: 'Free key from pexels.com/api — enables licensed stock footage' },
+  { k: 'YOUTUBE_API_KEY', label: 'YouTube Data API key', hint: 'Optional reference-only footage search (never used in renders)' },
+];
+
+export default function SettingsPage() {
+  const s = useApi<any>('/api/settings');
+  const secrets = useApi<any>('/api/secrets');
+  const diag = useApi<any>('/api/diagnostics');
+  const toast = useToast();
+  const save = async (section: string, value: any) => { try { s.setData(await api('/api/settings', { method: 'PATCH', body: { [section]: value } })); toast('Settings saved', 'success'); } catch (e: any) { toast(e.message, 'error'); } };
+  return (
+    <Page title="Settings" subtitle="AI provider, credentials, brand rules and notifications. Credentials are stored in the macOS Keychain, never in the app database.">
+      <Async q={s} rows={6}>{st => (
+        <div className="grid grid-cols-2 gap-4 items-start">
+          <AI st={st} save={save} models={diag.data?.llm.models || []} />
+          <Card title={<span className="flex items-center gap-2"><KeyRound className="w-4 h-4 text-gold" />API keys</span>}>
+            <div className="space-y-4">{KEYS.map(x => <KeyRow key={x.k} {...x} status={secrets.data?.[x.k]} onDone={() => { secrets.reload(); diag.reload(); }} />)}</div>
+          </Card>
+          <Brand st={st} save={save} />
+          <Card title="Notifications" subtitle="Native macOS notifications">
+            <div className="space-y-3">
+              {[['native', 'Enable notifications'], ['onFailure', 'Failures and blocked videos'], ['onApproval', 'Video ready for approval'], ['onPublish', 'Uploaded / published']].map(([k, l]) => (
+                <div key={k} className="flex items-center justify-between"><span className="text-[12.5px]">{l}</span><Toggle checked={st.notifications[k]} disabled={k !== 'native' && !st.notifications.native} onChange={v => save('notifications', { [k]: v })} /></div>))}
+            </div>
+          </Card>
+        </div>
+      )}</Async>
+    </Page>
+  );
+}
+
+function AI({ st, save, models }: any) {
+  const [l, setL] = useState(st.llm);
+  return (
+    <Card title="AI provider">
+      <div className="space-y-4">
+        <Field label="Provider"><Segmented value={l.provider} onChange={v => setL({ ...l, provider: v })} options={[{ id: 'ollama', label: 'Ollama (local, free)' }, { id: 'openai', label: 'OpenAI (paid)' }]} /></Field>
+        {l.provider === 'ollama' ? <>
+          <Field label="Model" hint="Models pulled into Ollama on this Mac"><select className="input" value={l.model} onChange={e => setL({ ...l, model: e.target.value })}>{[...new Set([l.model, ...models])].map((m: string) => <option key={m}>{m}</option>)}</select></Field>
+          <Field label="Ollama URL"><input className="input font-mono text-[12px]" value={l.ollamaUrl} onChange={e => setL({ ...l, ollamaUrl: e.target.value })} /></Field>
+        </> : <Field label="OpenAI model" hint="Spend is tracked against the runner’s monthly and per-video budgets"><select className="input" value={l.openaiModel} onChange={e => setL({ ...l, openaiModel: e.target.value })}><option>gpt-4o-mini</option><option>gpt-4o</option></select></Field>}
+        <div className="flex justify-end"><Button variant="primary" disabled={JSON.stringify(l) === JSON.stringify(st.llm)} onClick={() => save('llm', l)}>Save</Button></div>
+      </div>
+    </Card>
+  );
+}
+
+function Brand({ st, save }: any) {
+  const [b, setB] = useState(st.brand);
+  return (
+    <Card title="Brand voice">
+      <div className="space-y-4">
+        <Field label="Channel name"><input className="input" value={b.channelName} onChange={e => setB({ ...b, channelName: e.target.value })} /></Field>
+        <Field label="Banned phrases" hint="Fail the brand-voice QC check and are excluded from AI scripts"><ChipEditor values={b.bannedPhrases} onChange={v => setB({ ...b, bannedPhrases: v })} placeholder="Add phrase" /></Field>
+        <div className="flex justify-end"><Button variant="primary" disabled={JSON.stringify(b) === JSON.stringify(st.brand)} onClick={() => save('brand', b)}>Save</Button></div>
+      </div>
+    </Card>
+  );
+}
+
+function KeyRow({ k, label, hint, status, onDone }: any) {
+  const [v, setV] = useState('');
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1.5"><span className="label">{label}</span>{status?.configured ? <Badge tone="ok"><Check className="w-3 h-3" />{status.source}</Badge> : <Badge tone="muted">not set</Badge>}</div>
+      <div className="flex gap-2">
+        <input type="password" autoComplete="off" className="input" placeholder={status?.configured ? '•••••••• (stored)' : 'Paste key'} value={v} onChange={e => setV(e.target.value)} disabled={status?.source === 'env'} />
+        <ActionButton disabled={!v} action={() => api(`/api/secrets/${k}`, { method: 'PUT', body: { value: v } })} success="Saved to Keychain" onDone={() => { setV(''); onDone(); }}>Save</ActionButton>
+        {status?.source === 'keychain' && <ActionButton variant="ghost" action={() => api(`/api/secrets/${k}`, { method: 'PUT', body: { value: '' } })} success="Removed" onDone={onDone}>Remove</ActionButton>}
+      </div>
+      <div className="text-[11px] text-ink-3 mt-1">{hint}{status?.source === 'env' && ' · set by environment variable'}</div>
+    </div>
+  );
+}

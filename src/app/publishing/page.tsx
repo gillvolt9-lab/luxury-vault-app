@@ -1,145 +1,82 @@
 'use client';
-import React, { useState } from 'react';
-import { motion } from 'framer-motion';
-import { ImageIcon, Type, Hash, Calendar, CheckCircle, Send, AlertCircle, FileText } from 'lucide-react';
+import { useState } from 'react';
+import { Check, X, CheckCircle2, XCircle, Hash } from 'lucide-react';
+import { api, useStoryParam, media } from '@/lib/api';
+import { Page, Card, Button, Badge, Async, Empty, Notice, Thumb, Field, useToast } from '@/components/ui';
+import StoryRail from '@/components/StoryRail';
+import { useStory, StageControl, NoStory } from '@/components/story';
 import { cn } from '@/lib/utils';
 
-const MOCK_PACKAGE = {
-  titles: [
-    { candidate: "The Patek Philippe Grandmaster Chime: A Masterpiece of Time", explanation: "Direct and authoritative, focuses on the specific model." },
-    { candidate: "Why the Grandmaster Chime is the Most Complex Watch Ever Made", explanation: "Curiosity gap; targets the 'engineering' audience." },
-    { candidate: "Inside the Vault: Patek Philippe's Impossible Watch", explanation: "Strong brand identity ('The Vault'), creates mystery." },
-  ],
-  selectedTitle: "Inside the Vault: Patek Philippe's Impossible Watch",
-  description: "Discover the intricate world of the Patek Philippe Grandmaster Chime. From its 20 complications to its historic auction record, we explore why this timepiece is the pinnacle of horological achievement. #PatekPhilippe #LuxuryWatches #Horology #GrandmasterChime",
-  hashtags: ["#PatekPhilippe", "#LuxuryWatches", "#Horology", "#GrandmasterChime"],
-  thumbnailUrl: 'https://images.unsplash.com/photo-1523170335258-f5ed11844a49?q=80&w=800',
-};
-
-export default function PublishingPage() {
-  const [packageData, setPackageData] = useState(MOCK_PACKAGE);
-  const [isPublishing, setIsPublishing] = useState(false);
-
-  const handlePublish = () => {
-    setIsPublishing(true);
-    setTimeout(() => {
-      alert("Video successfully published to YouTube!");
-      setIsPublishing(false);
-    }, 2000);
-  };
-
+export default function PublishingPackage() {
+  const [id, setId] = useStoryParam('publishing');
+  const q = useStory(id);
   return (
-    <div className="space-y-8">
-      <header className="flex justify-between items-end">
-        <div className="flex items-center gap-4">
-          <div className="p-2 bg-vault-gray border border-vault-gold/30 rounded-sm">
-            <Send className="w-6 h-6 text-vault-gold" />
-          </div>
-          <div>
-            <h2 className="text-3xl font-serif font-bold text-vault-white">Publishing Suite</h2>
-            <p className="text-vault-white/40 font-sans text-sm mt-1">Metadata optimization & delivery</p>
-          </div>
+    <Page title="Thumbnails & Metadata" subtitle="Title variants, description, hashtags and thumbnails — checked for legibility and consistency." wide>
+      <div className="flex gap-4 items-start">
+        <StoryRail selected={id} onSelect={setId} />
+        {!id ? <NoStory what="prepare its publishing package" /> : <div className="flex-1 min-w-0"><Async q={q} rows={8}>{s => <Pkg key={`${s.id}-${s.package?.at}`} story={s} reload={q.reload} />}</Async></div>}
+      </div>
+    </Page>
+  );
+}
+
+function Pkg({ story, reload }: { story: any; reload: () => void }) {
+  const p = story.package;
+  const [f, setF] = useState(p ? { title: p.title, description: p.description, thumbnail: p.thumbnail, hashtags: p.hashtags } : null);
+  const toast = useToast();
+  if (!p || !f) return <Card><Empty title="No publishing package yet">Generated after QC: five title variants, a sourced description with footage credits, hashtags and three thumbnail variants.</Empty><div className="max-w-xs mx-auto pb-4"><StageControl story={story} stage="package" reload={reload} requires={!story.renders?.length ? 'Render required' : undefined} /></div></Card>;
+  const dirty = JSON.stringify(f) !== JSON.stringify({ title: p.title, description: p.description, thumbnail: p.thumbnail, hashtags: p.hashtags });
+  const locked = !!story.publication;
+  const save = async () => { try { await api(`/api/stories/${story.id}/package`, { body: f }); toast('Package saved', 'success'); reload(); } catch (e: any) { toast(e.message, 'error'); } };
+  const thumb = p.thumbnails.find((t: any) => t.file === f.thumbnail) || p.thumbnails[0];
+  return (
+    <div className="space-y-4">
+      {locked && <Notice tone="info">Already uploaded to YouTube — edit metadata in YouTube Studio.</Notice>}
+      <Card title="Thumbnail variants" subtitle={`Text: “${p.thumbText}”`}>
+        <div className="grid grid-cols-3 gap-4">{p.thumbnails.map((t: any, i: number) => (
+          <button key={t.file} disabled={locked} onClick={() => setF({ ...f, thumbnail: t.file })} className={cn('text-left rounded-xl p-1.5 border transition-colors', f.thumbnail === t.file ? 'border-gold bg-gold/[.06]' : 'border-line hover:border-line-2')}>
+            <Thumb src={t.file}>{f.thumbnail === t.file && <span className="absolute top-2 right-2 w-6 h-6 rounded-full bg-gold text-gold-ink grid place-items-center"><Check className="w-3.5 h-3.5" /></span>}</Thumb>
+            <div className="flex items-center justify-between mt-2 px-1"><span className="text-[12px]">Variant {i + 1} · frame {t.frameAt}s</span><Badge tone={t.legibility.ok ? 'ok' : 'warn'}>{t.legibility.ok ? 'Legible' : 'Check'}</Badge></div>
+            {t.legibility.notes.length > 0 && <div className="text-[11px] text-warn px-1 mt-0.5">{t.legibility.notes.join(' · ')}</div>}
+          </button>))}</div>
+        <div className="flex items-end gap-4 mt-4 pt-4 border-t border-line">
+          <div><div className="label mb-1.5">Mobile feed size</div><Thumb src={thumb.file} className="w-[168px]" /></div>
+          <div><div className="label mb-1.5">Search result size</div><Thumb src={thumb.file} className="w-[120px]" /></div>
+          <div className="text-[11.5px] text-ink-3 max-w-xs pb-1">Legibility rule: ≤ 4 words and ≤ 28 characters so the text survives at feed size.</div>
         </div>
-        <button 
-          onClick={handlePublish}
-          disabled={isPublishing}
-          className="px-6 py-3 bg-vault-gold text-vault-black text-xs font-bold hover:bg-vault-goldLight transition-colors rounded-sm flex items-center gap-2 disabled:opacity-50"
-        >
-          {isPublishing ? <div className="w-3 h-3 border-2 border-vault-black border-t-transparent rounded-full animate-spin" /> : <CheckCircle className="w-3 h-3" />}
-          {isPublishing ? 'PUBLISHING...' : 'CONFIRM & PUBLISH'}
-        </button>
-      </header>
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        <div className="lg:col-span-8 space-y-6">
-          <div className="p-6 bg-vault-dark premium-border rounded-sm space-y-6">
-            <div className="flex items-center gap-2 text-vault-white/40 mb-4">
-              <Type className="w-4 h-4" />
-              <span className="text-xs font-mono uppercase tracking-widest">Title Strategy</span>
-            </div>
-            <div className="space-y-3">
-              {packageData.titles.map((t, i) => (
-                <div 
-                  key={i} 
-                  className={cn(
-                    "p-4 border rounded-sm cursor-pointer transition-all",
-                    t.candidate === packageData.selectedTitle 
-                      ? "border-vault-gold bg-vault-gold/5 text-vault-white" 
-                      : "border-vault-gray text-vault-white/60 hover:border-vault-gold/30"
-                  )}
-                  onClick={() => setPackageData({...packageData, selectedTitle: t.candidate})}
-                >
-                  <div className="flex justify-between items-start mb-1">
-                    <span className="text-sm font-medium">{t.candidate}</span>
-                    {t.candidate === packageData.selectedTitle && <CheckCircle className="w-3 h-3 text-vault-gold" />}
-                  </div>
-                  <p className="text-[10px] text-vault-white/40 italic">{t.explanation}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="p-6 bg-vault-dark premium-border rounded-sm space-y-6">
-            <div className="flex items-center gap-2 text-vault-white/40 mb-4">
-              <FileText className="w-4 h-4" />
-              <span className="text-xs font-mono uppercase tracking-widest">Description & Tags</span>
-            </div>
-            <textarea 
-              value={packageData.description}
-              onChange={(e) => setPackageData({...packageData, description: e.target.value})}
-              className="w-full h-32 bg-vault-black border border-vault-gray p-4 text-sm text-vault-white rounded-sm focus:outline-none focus:border-vault-gold/50 transition-all resize-none"
-            />
-            <div className="flex flex-wrap gap-2">
-              {packageData.hashtags.map(tag => (
-                <span key={tag} className="px-2 py-1 bg-vault-gray border border-vault-gray text-[10px] text-vault-gold rounded-sm font-mono flex items-center gap-1">
-                  <Hash className="w-2 h-2" /> {tag}
-                </span>
-              ))}
-              <button className="px-2 py-1 border border-dashed border-vault-gray text-[10px] text-vault-white/40 hover:text-vault-white transition-colors rounded-sm">
-                + ADD TAG
-              </button>
-            </div>
-          </div>
+      </Card>
+      <div className="grid grid-cols-[1fr_340px] gap-4 items-start">
+        <div className="space-y-4">
+          <Card title="Title variants" subtitle="Scored for length, subject presence and clickbait">
+            <div className="space-y-1.5">{p.titles.map((t: any) => (
+              <button key={t.text} disabled={locked} onClick={() => setF({ ...f, title: t.text })} className={cn('w-full flex items-start gap-3 p-2.5 rounded-lg border text-left', f.title === t.text ? 'border-gold/50 bg-gold/[.05]' : 'border-line hover:border-line-2')}>
+                <span className={cn('w-9 text-center tabular font-semibold shrink-0', t.score >= 85 ? 'text-ok' : t.score >= 65 ? 'text-warn' : 'text-bad')}>{t.score}</span>
+                <div className="flex-1 min-w-0"><div className="text-[13px]">{t.text}</div><div className="text-[11.5px] text-ink-3 mt-0.5">{t.rationale}{t.notes.length ? ` · ${t.notes.join(' ')}` : ''}</div></div>
+                <span className="text-[11px] text-ink-3 tabular shrink-0">{t.text.length}c</span>
+              </button>))}</div>
+            <Field label="Selected title" className="mt-3"><input className="input" disabled={locked} value={f.title} onChange={e => setF({ ...f, title: e.target.value })} maxLength={100} /></Field>
+          </Card>
+          <Card title="Description" actions={<span className={cn('text-[11px] tabular', f.description.length > 5000 ? 'text-bad' : 'text-ink-3')}>{f.description.length}/5000</span>}>
+            <textarea className="input min-h-48 font-mono text-[12px] leading-relaxed" disabled={locked} value={f.description} onChange={e => setF({ ...f, description: e.target.value })} />
+          </Card>
         </div>
-
-        <div className="lg:col-span-4 space-y-6">
-          <div className="p-6 bg-vault-dark premium-border rounded-sm space-y-6">
-            <div className="flex items-center gap-2 text-vault-white/40 mb-4">
-              <ImageIcon className="w-4 h-4" />
-              <span className="text-xs font-mono uppercase tracking-widest">Thumbnail Preview</span>
-            </div>
-            <div className="relative aspect-square bg-vault-black rounded-sm overflow-hidden border border-vault-gray group">
-              <img src={packageData.thumbnailUrl} alt="Thumbnail" className="w-full h-full object-cover opacity-80 group-hover:opacity-100 transition-opacity" />
-              <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity bg-black/40">
-                <button className="px-3 py-1.5 bg-vault-gold text-vault-black text-[10px] font-bold rounded-sm">CHANGE IMAGE</button>
-              </div>
-            </div>
-            <div className="p-3 bg-vault-black rounded-sm border border-vault-gray space-y-2">
-              <div className="flex justify-between text-[10px] font-mono">
-                <span className="text-vault-white/40">Consistency Score</span>
-                <span className="text-green-500">98%</span>
-              </div>
-              <div className="w-full h-1 bg-vault-gray rounded-full overflow-hidden">
-                <div className="w-[98%] h-full bg-green-500" />
-              </div>
-              <p className="text-[10px] text-vault-white/30 italic">Thumbnail matches script subject and video visual style.</p>
-            </div>
-          </div>
-
-          <div className="p-6 bg-vault-dark premium-border rounded-sm space-y-4">
-            <div className="flex items-center gap-2 text-vault-white/40 mb-2">
-              <Calendar className="w-4 h-4" />
-              <span className="text-xs font-mono uppercase tracking-widest">Scheduling</span>
-            </div>
-            <div className="space-y-3">
-              <div className="flex justify-between items-center p-2 bg-vault-black rounded-sm border border-vault-gray">
-                <span className="text-xs text-vault-white/60">Slot: Today, 3:00 PM</span>
-                <div className="w-3 h-3 bg-vault-gold rounded-full" />
-              </div>
-              <button className="w-full py-2 text-xs font-medium text-vault-white/40 hover:text-vault-white transition-colors border border-dashed border-vault-gray rounded-sm">
-                CHANGE SLOT
-              </button>
-            </div>
+        <div className="space-y-4 sticky top-0">
+          <Card title="Hashtags" subtitle="Irrelevant tags are excluded from the upload">
+            <div className="flex flex-wrap gap-1.5">{f.hashtags.map((h: any, i: number) => (
+              <button key={h.tag} disabled={locked} onClick={() => setF({ ...f, hashtags: f.hashtags.map((x: any, j: number) => j === i ? { ...x, relevant: !x.relevant } : x) })} className={cn('h-7 px-2.5 rounded-full border text-[12px] flex items-center gap-1', h.relevant ? 'border-gold/40 text-gold-2 bg-gold/[.06]' : 'border-line-2 text-ink-3 line-through')}><Hash className="w-3 h-3" />{h.tag}</button>))}</div>
+          </Card>
+          <Card title="Consistency checks">
+            <div className="space-y-1.5">{p.consistency.map((c: any) => <div key={c.check} className="flex items-center gap-2 text-[12.5px]">{c.ok ? <CheckCircle2 className="w-4 h-4 text-ok" /> : <XCircle className="w-4 h-4 text-bad" />}<span className={c.ok ? 'text-ink-2' : 'text-ink'}>{c.check}</span></div>)}</div>
+          </Card>
+          <Card title="Feed preview">
+            <Thumb src={thumb.file} />
+            <div className="flex gap-2.5 mt-2.5"><div className="w-8 h-8 rounded-full brand-gradient border border-gold/40 shrink-0 grid place-items-center font-display text-[10px] text-gold-2">LV</div><div className="min-w-0"><div className="text-[13px] leading-snug line-clamp-2">{f.title}</div><div className="text-[11.5px] text-ink-3 mt-0.5">Luxury Vault</div></div></div>
+          </Card>
+          <div className="flex gap-2">
+            <StageControl story={story} stage="package" reload={reload} label="Regenerate package" />
+            <div className="flex-1" />
+            <Button variant="ghost" disabled={!dirty} onClick={() => setF({ title: p.title, description: p.description, thumbnail: p.thumbnail, hashtags: p.hashtags })}><X className="w-3.5 h-3.5" /></Button>
+            <Button variant="primary" disabled={!dirty || locked} onClick={save}>Save package</Button>
           </div>
         </div>
       </div>

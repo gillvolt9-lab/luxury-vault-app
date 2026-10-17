@@ -1,67 +1,449 @@
-import express from 'express';
-import cors from 'cors';
-import { db } from '../lib/db';
-import { coordinator } from '../lib/automation';
-import { scheduler } from '../lib/scheduler';
-import { publishingManager } from '../lib/publishing';
-import { qualityAssessor } from '../lib/qc';
+// Luxury Vault local service: JSON API + static UI + media, bound to 127.0.0.1.
+import express, { Request, Response, NextFunction } from 'express';
+import path from 'node:path';
+import os from 'node:os';
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { docs, jobs, events, kv, uid, DATA_DIR, MEDIA_DIR, backup } from './db';
+import { getSettings, updateSettings } from './settings';
+import { getSecret, setSecret, secretStatus, SECRET_KEYS } from './secrets';
+import { llmStatus, monthSpend } from './llm';
+import { tools, voices, narrate, probe, run } from './media';
+import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, currentScript } from './pipeline';
+import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE } from './runner';
+import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
+import { applyPronunciations, analyzeScript, tokens } from './text';
 
 const app = express();
-app.use(cors());
-app.use(express.json());
+const PORT = Number(process.env.LV_PORT || 3199);
+const HOST = process.env.LV_HOST || '127.0.0.1';
+const UI_DIR = process.env.LV_UI_DIR || path.join(process.cwd(), 'out');
+const DEV_ORIGINS = ['http://localhost:3000', 'http://127.0.0.1:3000'];
 
-// Story Management
-app.get('/api/stories', async (req, res) => {
-  const stories = await db.getStories();
-  res.json(stories);
+// CSRF guard: browsers attach Origin to cross-site requests; only our own origin (or the dev server) may mutate.
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && DEV_ORIGINS.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Filename, X-Meta, Authorization');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,PUT,DELETE');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+  }
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && origin && origin !== `http://${req.headers.host}` && !DEV_ORIGINS.includes(origin)) return res.status(403).json({ error: 'Cross-origin request refused' });
+  next();
+});
+app.use('/api/assets/upload', express.raw({ type: () => true, limit: '4gb' }));
+app.use(express.json({ limit: '5mb' }));
+
+const h = (fn: (req: Request, res: Response) => any) => async (req: Request, res: Response, _next: NextFunction) => {
+  try { const out = await fn(req, res); if (out !== undefined && !res.headersSent) res.json(out); }
+  catch (e: any) { res.status(e.status || 400).json({ error: e.message }); }
+};
+const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { status: 404 });
+const story = (id: string) => docs.get('story', id) || (() => { throw notFound('Story'); })();
+const P = (req: Request, k: string) => String(req.params[k]);
+
+// ---------------------------------------------------------------- system
+let toolCache: any = null;
+const getTools = async () => (toolCache ??= await tools());
+
+const slim = (x: any) => ({ id: x.id, title: x.package?.title || x.title, status: x.status, category: x.category, slot: x.slot, score: x.score, stage: nextStage(x), thumbnail: x.package?.thumbnail || x.research?.sources?.find((s: any) => s.image)?.image || null, publication: x.publication, blockedReason: x.blockedReason, qc: x.qc?.[0] ? { verdict: x.qc[0].verdict, score: x.qc[0].score } : null, updatedAt: x.updatedAt, createdAt: x.createdAt });
+
+app.get('/api/health', h(() => ({ ok: true, app: 'luxury-vault', pid: process.pid, dataDir: DATA_DIR })));
+
+app.get('/api/overview', h(async () => {
+  const all = docs.list('story');
+  const s = getSettings();
+  const allJobs = jobs.list({ limit: 300 });
+  const today = new Date().toISOString().slice(0, 10);
+  return {
+    runner: { state: s.runner.state, nextSlot: upcomingSlots()[0] || null, approval: s.runner.approval },
+    counts: Object.fromEntries(['idea', 'in_production', 'awaiting_approval', 'approved', 'blocked', 'published'].map(k => [k, all.filter(x => x.status === k).length])),
+    rendersToday: allJobs.filter(j => j.kind === 'render' && j.status === 'done' && j.finished_at?.startsWith(today)).length,
+    queue: { queued: allJobs.filter(j => j.status === 'queued').length, running: allJobs.filter(j => j.status === 'running').length, failed24h: allJobs.filter(j => j.status === 'failed' && Date.now() - Date.parse(j.finished_at || j.created_at) < 864e5).length },
+    pipeline: STAGES.map(st => ({ stage: st, count: all.filter(x => x.status === 'in_production' && nextStage(x) === st).length })),
+    upcoming: all.filter(x => x.slot && ACTIVE.includes(x.status)).sort((a, b) => Date.parse(a.slot) - Date.parse(b.slot)).slice(0, 6).map(slim),
+    attention: all.filter(x => x.status === 'blocked' || x.status === 'awaiting_approval').slice(0, 6).map(slim),
+    recentPublished: all.filter(x => x.status === 'published').slice(0, 4).map(slim),
+    activity: events.list({ limit: 12 }),
+    workers: docs.list('worker').map(w => ({ ...w, stale: Date.now() - Date.parse(w.lastSeen) > 60_000 })),
+    system: { llm: await llmStatus(), youtube: youtubeStatus(), tools: await getTools(), spendMonthUsd: +monthSpend().toFixed(2), budgetUsd: s.runner.monthlyBudgetUsd, pexels: !!getSecret('PEXELS_API_KEY') },
+  };
+}));
+
+app.get('/api/settings', h(() => getSettings()));
+app.patch('/api/settings', h(req => updateSettings(req.body)));
+app.get('/api/secrets', h(() => secretStatus()));
+app.put('/api/secrets/:key', h(req => {
+  const key = P(req, 'key') as any;
+  if (!SECRET_KEYS.includes(key)) throw new Error('Unknown secret');
+  setSecret(key, (req.body.value || '').trim() || null);
+  events.log('info', 'settings', `Secret ${key} ${req.body.value ? 'updated' : 'removed'}`);
+  return secretStatus();
+}));
+
+app.get('/api/diagnostics', h(async () => {
+  toolCache = null;
+  const dbFile = path.join(DATA_DIR, 'vault.db');
+  return {
+    tools: await getTools(), llm: await llmStatus(), youtube: youtubeStatus(), secrets: secretStatus(),
+    storage: { dataDir: DATA_DIR, dbBytes: existsSync(dbFile) ? statSync(dbFile).size : 0, mediaDir: MEDIA_DIR },
+    host: { hostname: os.hostname(), platform: `${os.platform()} ${os.release()}`, cpus: os.cpus().length, memGb: +(os.totalmem() / 1e9).toFixed(1), freeMemGb: +(os.freemem() / 1e9).toFixed(1), uptimeH: +(os.uptime() / 3600).toFixed(1), node: process.version },
+    server: { port: PORT, host: HOST, pid: process.pid, logFile: process.env.LV_LOG_FILE || null },
+    recentErrors: events.list({ level: 'error', limit: 15 }),
+  };
+}));
+
+app.post('/api/backup', h(() => {
+  const dir = path.join(DATA_DIR, 'backups'); mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `vault-${new Date().toISOString().replace(/[:.]/g, '-')}.db`);
+  backup(file);
+  events.log('success', 'ops', `Backup written: ${path.basename(file)}`);
+  return { file, bytes: statSync(file).size };
+}));
+app.get('/api/backups', h(() => {
+  const dir = path.join(DATA_DIR, 'backups');
+  return existsSync(dir) ? readdirSync(dir).filter(f => f.endsWith('.db')).map(f => ({ file: f, path: path.join(dir, f), bytes: statSync(path.join(dir, f)).size, at: statSync(path.join(dir, f)).mtime })).reverse() : [];
+}));
+
+// ---------------------------------------------------------------- runner
+app.get('/api/runner', h(() => {
+  const s = getSettings();
+  const all = docs.list('story');
+  const slotStories = new Map(all.filter(x => x.slot && !['published', 'archived'].includes(x.status)).map(x => [x.slot, x]));
+  const allJobs = jobs.list({ limit: 500 });
+  return {
+    settings: s.runner, goals: s.goals,
+    slots: upcomingSlots(new Date(), 7).map(d => { const st = slotStories.get(d.toISOString()); return { at: d.toISOString(), story: st ? slim(st) : null, productionStartsAt: new Date(d.getTime() - s.runner.prepHours * 36e5).toISOString() }; }),
+    queue: all.filter(x => [...ACTIVE, 'blocked'].includes(x.status)).map(x => ({
+      ...slim(x), reason: explain(x),
+      stages: STAGES.map(st => { const j = allJobs.find(j => j.story_id === x.id && j.kind === st); return { stage: st, done: hasOutput(x, st), job: j ? { id: j.id, status: j.status, progress: j.progress, error: j.error, attempts: j.attempts, detail: j.detail } : null }; }),
+    })),
+    systemJobs: allJobs.filter(j => j.story_id === '_system').slice(0, 5),
+    alerts: events.list({ level: 'error', limit: 10 }),
+    audit: [...events.list({ scope: 'runner', limit: 40 }), ...events.list({ scope: 'settings', limit: 10 })].sort((a, b) => b.id - a.id).slice(0, 40),
+    budget: { monthUsd: +monthSpend().toFixed(2), limitUsd: s.runner.monthlyBudgetUsd, provider: s.llm.provider },
+    ideasAvailable: all.filter(x => x.status === 'idea').length,
+    youtube: youtubeStatus(),
+  };
+}));
+app.post('/api/runner/:action', h(async req => {
+  const a = P(req, 'action');
+  if (a === 'start' || a === 'resume') { const r = setRunnerState('running'); await tick(); return r; }
+  if (a === 'pause') return setRunnerState('paused');
+  if (a === 'stop') return setRunnerState('stopped');
+  if (a === 'tick') { await tick(); return { ok: true }; }
+  throw new Error('Unknown action');
+}));
+
+// ---------------------------------------------------------------- stories
+app.get('/api/stories', h(req => {
+  let list = docs.list('story');
+  const { status, q, category, full } = req.query as any;
+  if (status) list = list.filter(x => String(status).split(',').includes(x.status));
+  if (category) list = list.filter(x => x.category === category);
+  if (q) { const t = String(q).toLowerCase().split(/\s+/).filter(Boolean); list = list.filter(x => t.every(w => `${x.title} ${x.package?.title || ''} ${x.category} ${x.topic || ''}`.toLowerCase().includes(w))); }
+  return full ? list : list.map(x => ({ ...slim(x), topic: x.topic, source: x.source, scoreFactors: x.scoreFactors, evergreen: x.evergreen, clusterSize: x.clusterSize, relatedSources: x.relatedSources, pinned: x.pinned, origin: x.origin, angle: x.angle, series: x.series, stats: x.stats }));
+}));
+app.get('/api/stories/:id', h(req => {
+  const st = story(P(req, 'id'));
+  return { ...st, jobs: jobs.list({ storyId: st.id }), events: events.list({ storyId: st.id, limit: 80 }), reason: explain(st), nextStage: nextStage(st) };
+}));
+app.post('/api/stories', h(req => {
+  const { title, angle, category, series } = req.body;
+  if (!title || String(title).trim().length < 6) throw new Error('Title must be at least 6 characters');
+  const doc = docs.put('story', { status: 'idea', title: String(title).trim(), angle, category: category || 'Lifestyle', series, score: 60, origin: 'manual', scoreFactors: { manual: 1 } });
+  events.log('info', 'discover', 'Idea added manually', doc.id);
+  return doc;
+}));
+const EDITABLE = ['title', 'angle', 'notes', 'pinned', 'series', 'category', 'sceneOrder', 'trims', 'overlays', 'musicAssetId'];
+app.patch('/api/stories/:id', h(req => {
+  const st = story(P(req, 'id'));
+  const patch = Object.fromEntries(Object.entries(req.body).filter(([k]) => EDITABLE.includes(k)));
+  if (st.publication && ['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) throw new Error('Already published');
+  const out = docs.put('story', { id: st.id, ...patch });
+  if (['sceneOrder', 'trims', 'overlays', 'musicAssetId'].some(k => k in patch)) { events.log('info', 'editor', `Timeline edited (${Object.keys(patch).join(', ')}) — render invalidated`, st.id); return invalidateFrom(out, 'render'); }
+  return out;
+}));
+app.post('/api/stories/:id/action', h(async req => {
+  const st = story(P(req, 'id'));
+  const { action, stage, slot, feedback } = req.body;
+  const log = (m: string, lvl: any = 'info') => events.log(lvl, 'editorial', m, st.id);
+  switch (action) {
+    case 'start':
+      if (!['idea', 'archived'].includes(st.status)) throw new Error('Only ideas can be started');
+      docs.put('story', { id: st.id, status: 'in_production', rejected: false, chain: true, productionStartedAt: new Date().toISOString() });
+      if (getSettings().runner.state !== 'running') jobs.enqueue(st.id, nextStage(st) || 'research');
+      log('Production started manually'); break;
+    case 'reject': docs.put('story', { id: st.id, status: 'archived', rejected: true, slot: null }); log('Idea rejected'); break;
+    case 'archive': if (st.status === 'published') throw new Error('Published videos cannot be archived'); docs.put('story', { id: st.id, status: 'archived', slot: null }); log('Archived'); break;
+    case 'approve':
+      if (st.status !== 'awaiting_approval') throw new Error('Story is not awaiting approval');
+      if (!st.qc?.[0]?.verdict?.startsWith('PASS')) throw new Error('Cannot approve without a passing QC report');
+      docs.put('story', { id: st.id, status: 'approved', approval: { by: 'user', at: new Date().toISOString() } }); log('Approved for publication', 'success'); break;
+    case 'request_changes': {
+      if (!feedback) throw new Error('Describe the changes');
+      docs.put('story', { id: st.id, status: 'in_production', scripts: st.scripts.map((s: any) => s.version === st.scriptVersion ? { ...s, feedback } : s) });
+      const j = jobs.enqueue(st.id, 'script');
+      invalidateFrom(docs.get('story', st.id)!, 'voice');
+      log(`Changes requested: ${feedback}${j ? ' — script regeneration queued' : ''}`); break;
+    }
+    case 'unblock': {
+      if (st.status !== 'blocked') throw new Error('Story is not blocked');
+      const ns = nextStage(st);
+      const last = jobs.list({ storyId: st.id }).find(j => j.kind === ns);
+      if (last?.status === 'failed') jobs.retry(last.id);
+      const qcFailed = st.qc?.[0] && !st.qc[0].verdict.startsWith('PASS');
+      if (qcFailed) invalidateFrom(st, 'qc');
+      const back = !qcFailed && ['approved', 'awaiting_approval'].includes(st.blockedFrom) ? st.blockedFrom : 'in_production';
+      docs.put('story', { id: st.id, status: back, blockedReason: null });
+      if (getSettings().runner.state !== 'running' && back === 'in_production' && !(last?.status === 'failed')) jobs.enqueue(st.id, nextStage(docs.get('story', st.id)!) || 'research');
+      log('Unblocked — retrying'); break;
+    }
+    case 'rerun': {
+      if (!STAGES.includes(stage) || stage === 'publish') throw new Error('Invalid stage');
+      if (st.publication) throw new Error('Already published');
+      if (stage === 'script' && feedback && st.scripts?.length) docs.put('story', { id: st.id, scripts: st.scripts.map((x: any) => x.version === st.scriptVersion ? { ...x, feedback } : x) });
+      invalidateFrom(docs.get('story', st.id)!, stage === 'script' ? 'voice' : stage);
+      const j = jobs.enqueue(st.id, stage, { maxAttempts: getSettings().runner.maxAttempts });
+      if (!j) throw new Error(`A ${stage} job is already queued or running`);
+      docs.put('story', { id: st.id, status: 'in_production', blockedReason: null });
+      log(`Re-run ${stage} requested`); break;
+    }
+    case 'schedule': {
+      if (slot && Number.isNaN(Date.parse(slot))) throw new Error('Invalid date');
+      if (slot && Date.parse(slot) < Date.now()) throw new Error('Slot is in the past');
+      const iso = slot ? new Date(slot).toISOString() : null;
+      const clash = iso && docs.list('story').find(x => x.id !== st.id && x.slot === iso && !['archived', 'published'].includes(x.status));
+      if (clash) throw Object.assign(new Error(`Slot conflict with “${clash.title}”`), { status: 409 });
+      if (st.publication) throw new Error('Already uploaded; reschedule on YouTube');
+      docs.put('story', { id: st.id, slot: iso }); log(iso ? `Scheduled for ${iso}` : 'Unscheduled'); break;
+    }
+    case 'publish_now': {
+      if (st.status !== 'approved') throw new Error('Approve the video first');
+      if (!youtubeStatus().connected) throw new Error('Connect YouTube first (Cloud & Local Workers → Integrations)');
+      if (!st.slot) docs.put('story', { id: st.id, slot: new Date().toISOString() });
+      if (!jobs.enqueue(st.id, 'publish', { target: 'local' })) throw new Error('Publish already in progress');
+      log('Publish requested'); break;
+    }
+    default: throw new Error('Unknown action');
+  }
+  return docs.get('story', st.id);
+}));
+app.post('/api/stories/:id/claims/:cid', h(req => {
+  const st = story(P(req, 'id'));
+  const cid = P(req, 'cid');
+  const { review, correction } = req.body;
+  if (!['approved', 'rejected', 'corrected', 'pending'].includes(review)) throw new Error('Invalid review');
+  if (review === 'corrected' && !correction) throw new Error('Correction text required');
+  const prev = st.research.claims.find((c: any) => c.id === cid);
+  if (!prev) throw notFound('Claim');
+  const claims = st.research.claims.map((c: any) => c.id === cid ? { ...c, review, correction: review === 'corrected' ? correction : undefined, reviewedAt: new Date().toISOString() } : c);
+  const corrections = review === 'corrected' ? [...(st.research.corrections || []), { claimId: cid, from: prev.text, to: correction, at: new Date().toISOString() }] : st.research.corrections;
+  events.log('info', 'research', `Claim ${cid} ${review}`, st.id);
+  return docs.put('story', { id: st.id, research: { ...st.research, claims, corrections } });
+}));
+app.post('/api/stories/:id/script', h(req => saveScriptEdit(story(P(req, 'id')), req.body)));
+app.post('/api/stories/:id/script/analyze', h(req => analyzeScript(req.body, { bannedPhrases: getSettings().brand.bannedPhrases, verifiedText: (story(P(req, 'id')).research?.claims || []).filter((c: any) => !['rejected', 'pending'].includes(c.review)).map((c: any) => c.correction || c.text).join(' ') })));
+app.post('/api/stories/:id/script/restore', h(req => {
+  const st = story(P(req, 'id'));
+  if (!st.scripts?.some((s: any) => s.version === req.body.version)) throw notFound('Version');
+  docs.put('story', { id: st.id, scriptVersion: req.body.version });
+  events.log('info', 'script', `Restored script v${req.body.version}`, st.id);
+  return invalidateFrom(docs.get('story', st.id)!, 'voice');
+}));
+app.post('/api/stories/:id/footage/select', h(req => {
+  const st = story(P(req, 'id'));
+  const { section, candidateId } = req.body;
+  if (!st.footage) throw new Error('Run footage search first');
+  const c = st.footage.candidates.find((x: any) => x.id === candidateId);
+  if (candidateId && !c) throw notFound('Candidate');
+  if (c && c.rights !== 'cleared') throw new Error(`Cannot use footage with rights status “${c.rights}”`);
+  const selection = { ...st.footage.selection, [section]: candidateId || null };
+  docs.put('story', { id: st.id, footage: { ...st.footage, selection, missing: Object.entries(selection).filter(([, v]) => !v).map(([k]) => +k) } });
+  events.log('info', 'footage', `Scene ${+section + 1} footage → ${c?.title || 'brand background'}`, st.id);
+  return invalidateFrom(docs.get('story', st.id)!, 'render');
+}));
+app.post('/api/stories/:id/package', h(req => {
+  const st = story(P(req, 'id'));
+  if (!st.package) throw new Error('No package yet');
+  if (st.publication) throw new Error('Already uploaded; edit metadata on YouTube');
+  const { title, description, thumbnail, hashtags } = req.body;
+  if (title !== undefined && (title.length < 5 || title.length > 100)) throw new Error('Title must be 5–100 characters');
+  if (thumbnail && !st.package.thumbnails.some((t: any) => t.file === thumbnail)) throw new Error('Unknown thumbnail');
+  events.log('info', 'package', 'Publishing package edited', st.id);
+  return docs.put('story', { id: st.id, package: { ...st.package, ...(title !== undefined && { title }), ...(description !== undefined && { description }), ...(thumbnail && { thumbnail }), ...(hashtags && { hashtags }) } });
+}));
+
+// ---------------------------------------------------------------- jobs
+app.get('/api/jobs', h(req => {
+  const titles = new Map(docs.list('story').map(s => [s.id, s.package?.title || s.title]));
+  return jobs.list({ status: req.query.status as string, limit: 300 }).map(j => ({ ...j, storyTitle: titles.get(j.story_id) || (j.story_id === '_system' ? 'System' : 'Deleted story') }));
+}));
+app.post('/api/jobs/:id/:action', h(req => {
+  const id = P(req, 'id'), action = P(req, 'action');
+  const ok = action === 'retry' ? jobs.retry(id) : action === 'cancel' ? jobs.cancel(id) : (() => { throw new Error('Unknown action'); })();
+  if (!ok) throw new Error(action === 'retry' ? 'Only failed/cancelled jobs with no live duplicate can be retried' : 'Job is not active');
+  const j = jobs.get(id)!;
+  if (action === 'retry') { const st = docs.get('story', j.story_id); if (st?.status === 'blocked') docs.put('story', { id: st.id, status: 'in_production', blockedReason: null }); }
+  events.log('info', 'jobs', `Job ${j.kind} ${action}`, j.story_id === '_system' ? undefined : j.story_id);
+  return j;
+}));
+app.post('/api/discover', h(() => { const j = jobs.enqueue('_system', 'discover'); if (!j) throw new Error('Discovery is already queued or running'); return j; }));
+
+// ---------------------------------------------------------------- assets
+app.get('/api/assets', h(() => docs.list('asset')));
+app.post('/api/assets/upload', h(async req => {
+  const name = path.basename(decodeURIComponent(String(req.headers['x-filename'] || 'upload.bin'))).replace(/[^\w.\- ]/g, '_');
+  const meta = JSON.parse(decodeURIComponent(String(req.headers['x-meta'] || '%7B%7D')));
+  const ext = path.extname(name).toLowerCase();
+  const type = ['.mp4', '.mov', '.m4v', '.webm'].includes(ext) ? 'video' : ['.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? 'image' : ['.mp3', '.m4a', '.wav', '.aac', '.aiff'].includes(ext) ? 'audio' : null;
+  if (!type) throw new Error('Unsupported file type (video, image or audio only)');
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw new Error('Empty upload');
+  const dir = path.join(MEDIA_DIR, 'library'); mkdirSync(dir, { recursive: true });
+  const dest = path.join(dir, `${uid()}-${name}`);
+  writeFileSync(dest, req.body);
+  let thumbnail: string | undefined;
+  if (type === 'video') { const t = dest + '.jpg'; try { await run('ffmpeg', ['-hide_banner', '-y', '-ss', '1', '-i', dest, '-frames:v', '1', '-vf', 'scale=480:-2', t]); thumbnail = mediaUrl(t); } catch { /* no thumb */ } }
+  const r = await registerAsset(dest, { title: meta.title || name.replace(/\.\w+$/, '').replace(/[_-]+/g, ' '), type, source: 'upload', license: meta.license || 'Owned', rights: 'cleared', attribution: meta.attribution || 'Owner', tags: meta.tags?.length ? meta.tags : tokens(name), thumbnail });
+  events.log(r.duplicate ? 'warn' : 'success', 'assets', r.duplicate ? `Duplicate of “${r.asset.title}” — not imported` : `Imported ${type} “${r.asset.title}”`);
+  return r;
+}));
+app.patch('/api/assets/:id', h(req => {
+  const a = docs.get('asset', P(req, 'id')); if (!a) throw notFound('Asset');
+  const p = Object.fromEntries(Object.entries(req.body).filter(([k]) => ['title', 'tags', 'license', 'attribution', 'rights'].includes(k)));
+  if ('rights' in p && !['cleared', 'unverified', 'blocked'].includes(p.rights as string)) throw new Error('Invalid rights status');
+  events.log('info', 'assets', `Asset “${a.title}” updated (${Object.keys(p).join(', ')})`);
+  return docs.put('asset', { id: a.id, ...p });
+}));
+app.delete('/api/assets/:id', h(req => {
+  const a = docs.get('asset', P(req, 'id')); if (!a) throw notFound('Asset');
+  if (a.usage?.some((sid: string) => !['archived', undefined].includes(docs.get('story', sid)?.status))) throw new Error('Asset is used by active or published stories; block its rights instead');
+  docs.remove('asset', a.id);
+  events.log('warn', 'assets', `Asset “${a.title}” removed from library (file kept on disk)`);
+  return { ok: true };
+}));
+
+// ---------------------------------------------------------------- voice
+app.get('/api/voices', h(() => voices()));
+app.post('/api/voice/preview', h(async req => {
+  const { text, voice, rate } = req.body;
+  if (!text || text.length > 400) throw new Error('Preview text must be 1–400 characters');
+  const s = getSettings();
+  const dir = path.join(MEDIA_DIR, 'previews'); mkdirSync(dir, { recursive: true });
+  const out = path.join(dir, `preview-${uid()}.m4a`);
+  await narrate(applyPronunciations(text, s.pronunciations), out, voice || s.voice.voice, Number(rate) || s.voice.rate, s.voice.targetLufs);
+  return { file: mediaUrl(out), duration: (await probe(out)).duration };
+}));
+
+// ---------------------------------------------------------------- events / audit
+app.get('/api/events', h(req => events.list({ scope: req.query.scope as string, storyId: req.query.storyId as string, level: req.query.level as string, limit: Number(req.query.limit) || 200 })));
+app.get('/api/events/export', (req, res) => {
+  const rows = events.list({ limit: 100000 });
+  if (req.query.format === 'json') { res.setHeader('Content-Disposition', 'attachment; filename="luxury-vault-audit.json"'); return res.json(rows); }
+  const esc = (v: any) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  res.setHeader('Content-Type', 'text/csv');
+  res.setHeader('Content-Disposition', 'attachment; filename="luxury-vault-audit.csv"');
+  res.send(['id,at,level,scope,story_id,message', ...rows.map(r => [r.id, r.at, r.level, r.scope, r.story_id, r.message].map(esc).join(','))].join('\n'));
 });
 
-app.post('/api/stories', async (req, res) => {
-  const story = await db.saveStory(req.body);
-  res.json(story);
+// ---------------------------------------------------------------- workers (local + remote)
+app.get('/api/workers', h(() => ({
+  workers: docs.list('worker').map(w => ({ ...w, stale: Date.now() - Date.parse(w.lastSeen) > 60_000 })),
+  jobs: jobs.list({ limit: 100 }).filter(j => j.status === 'running' || j.status === 'queued'),
+  tokenConfigured: !!getSecret('WORKER_AUTH_TOKEN'),
+  settings: { useLocal: getSettings().runner.useLocal, useCloud: getSettings().runner.useCloud },
+})));
+app.post('/api/workers/token', h(() => { const t = randomBytes(24).toString('base64url'); setSecret('WORKER_AUTH_TOKEN', t); events.log('warn', 'workers', 'Worker auth token rotated'); return { token: t }; }));
+const workerAuth = (req: Request) => {
+  const t = getSecret('WORKER_AUTH_TOKEN');
+  if (!t || req.headers.authorization !== `Bearer ${t}`) throw Object.assign(new Error('Invalid worker token'), { status: 401 });
+};
+app.post('/api/worker/heartbeat', h(req => { workerAuth(req); const { id, name, capabilities, load } = req.body; if (!id) throw new Error('id required'); return docs.put('worker', { id, name: name || id, type: 'remote', status: 'online', capabilities, load, lastSeen: new Date().toISOString() }); }));
+// Remote job claiming is intentionally not exposed yet: remote workers need shared media storage (Phase 2).
+
+// ---------------------------------------------------------------- YouTube
+const redirectUri = (req: Request) => `http://${req.headers.host}/api/youtube/callback`;
+app.get('/api/youtube/status', h(() => youtubeStatus()));
+app.get('/api/youtube/connect', h(req => { const state = randomBytes(12).toString('hex'); kv.set('oauth_state', { state }); return { url: authUrl(redirectUri(req), state) }; }));
+app.get('/api/youtube/callback', async (req, res) => {
+  try {
+    if (req.query.error) throw new Error(String(req.query.error));
+    if (req.query.state !== kv.get('oauth_state', { state: '' }).state) throw new Error('OAuth state mismatch');
+    await exchangeCode(String(req.query.code), redirectUri(req));
+    events.log('success', 'youtube', 'YouTube channel connected');
+    res.send('<html><body style="background:#0a0a0a;color:#e9c46a;font-family:-apple-system;display:grid;place-items:center;height:100vh"><div><h2>YouTube connected.</h2><p style="color:#bbb">You can close this window and return to Luxury Vault.</p></div></body></html>');
+  } catch (e: any) { events.log('error', 'youtube', `OAuth failed: ${e.message}`); res.status(400).send(`OAuth failed: ${String(e.message).replace(/</g, '&lt;')}`); }
 });
+// Open external links (sources, YouTube, OAuth) in the user's default browser rather than the app webview.
+app.post('/api/open', h(req => {
+  const u = new URL(String(req.body.url));
+  if (!['https:', 'http:'].includes(u.protocol) || ['127.0.0.1', 'localhost'].includes(u.hostname)) throw new Error('URL not allowed');
+  run('open', [u.toString()]).catch(() => {});
+  return { ok: true };
+}));
+app.post('/api/youtube/disconnect', h(() => { disconnect(); events.log('warn', 'youtube', 'YouTube disconnected'); return youtubeStatus(); }));
+app.post('/api/youtube/sync', h(async () => {
+  if (!youtubeStatus().connected) throw new Error('YouTube is not connected');
+  const pub = docs.list('story').filter(s => s.publication?.videoId);
+  const ids = pub.map(s => s.publication.videoId);
+  const vids: any[] = [];
+  for (let i = 0; i < ids.length; i += 50) vids.push(...await videos(ids.slice(i, i + 50)));
+  let an: any[] = [], anError: string | null = null;
+  try { an = await analytics(ids, pub.reduce((m, s) => s.publication.uploadedAt < m ? s.publication.uploadedAt : m, new Date().toISOString())); } catch (e: any) { anError = e.message; }
+  for (const s of pub) {
+    const v = vids.find(x => x.id === s.publication.videoId);
+    const a = an.find(x => x.id === s.publication.videoId);
+    docs.put('story', { id: s.id, publication: { ...s.publication, reconciled: !!v, missingOnYouTube: !v, privacyStatus: v?.privacyStatus, publishedAt: v?.publishedAt }, stats: v ? { ...v, ...(a || {}), syncedAt: new Date().toISOString() } : s.stats, statsHistory: [...(s.statsHistory || []), ...(v ? [{ at: new Date().toISOString(), views: v.views, likes: v.likes }] : [])].slice(-60) });
+    if (!v) events.log('error', 'youtube', 'Reconciliation: video not found on YouTube', s.id);
+  }
+  events.log('info', 'youtube', `Synced ${vids.length}/${ids.length} videos${anError ? ' (analytics unavailable)' : ''}`);
+  return { synced: vids.length, total: ids.length, analyticsError: anError };
+}));
 
-// Worker Management
-app.post('/api/worker/claim', async (req, res) => {
-  const { workerId, token } = req.body;
-  const jobs = await db.getJobs();
-  const claimableJob = jobs.find((j: any) => j.status === 'queued');
+// ---------------------------------------------------------------- analytics
+app.get('/api/analytics', h(() => {
+  const all = docs.list('story');
+  const done = jobs.list({ status: 'done', limit: 500 });
+  const failed = jobs.list({ status: 'failed', limit: 500 });
+  const stageTimes = [...STAGES, 'discover'].map(st => { const js = done.filter(j => j.kind === st && j.started_at && j.finished_at); const avg = js.length ? js.reduce((a, j) => a + (Date.parse(j.finished_at!) - Date.parse(j.started_at!)), 0) / js.length / 1000 : null; return { stage: st, runs: js.length, avgSec: avg && Math.round(avg), failures: failed.filter(j => j.kind === st).length }; });
+  const qcReports = all.flatMap(s => [...(s.qc || []), ...(s.qcHistory || [])]);
+  const published = all.filter(s => s.stats);
+  const group = (key: (s: any) => string) => Object.entries(published.reduce((m: any, s) => { const k = key(s); (m[k] ||= []).push(s.stats); return m; }, {})).map(([k, v]: any) => ({ key: k, videos: v.length, avgViews: Math.round(v.reduce((a: number, b: any) => a + b.views, 0) / v.length), avgRetention: v.some((x: any) => x.avgViewPercentage != null) ? +(v.reduce((a: number, b: any) => a + (b.avgViewPercentage || 0), 0) / v.length).toFixed(1) : null })).sort((a, b) => b.avgViews - a.avgViews);
+  const views = published.map(s => s.stats.views);
+  const mean = views.length ? views.reduce((a, b) => a + b, 0) / views.length : 0;
+  const sd = views.length > 1 ? Math.sqrt(views.reduce((a, b) => a + (b - mean) ** 2, 0) / (views.length - 1)) : 0;
+  const anomalies = sd ? published.filter(s => Math.abs(s.stats.views - mean) > 2 * sd).map(s => ({ id: s.id, title: s.package?.title || s.title, views: s.stats.views, z: +((s.stats.views - mean) / sd).toFixed(1) })) : [];
+  const byCategory = group(s => s.category || 'Other');
+  const byHook = group(s => /\?/.test(currentScript(s)?.hook || '') ? 'Question hook' : 'Statement hook');
+  const byEvergreen = group(s => (s.evergreen ? 'Evergreen' : 'News-driven'));
+  const byThumb = group(s => `Thumbnail style ${(s.package?.thumbnails || []).findIndex((t: any) => t.file === s.package?.thumbnail) + 1 || '?'}`);
+  const recommendations: { text: string; evidence: string }[] = [];
+  if (published.length >= 3) {
+    if (byCategory.length > 1 && byCategory[0].videos >= 2) recommendations.push({ text: `Prioritise ${byCategory[0].key}`, evidence: `${byCategory[0].avgViews} avg views over ${byCategory[0].videos} videos vs ${byCategory[byCategory.length - 1].avgViews} for ${byCategory[byCategory.length - 1].key}` });
+    if (byHook.length > 1 && byHook.every(g => g.videos >= 2)) recommendations.push({ text: `Prefer ${byHook[0].key.toLowerCase()}s`, evidence: `${byHook[0].avgViews} vs ${byHook[1].avgViews} avg views` });
+    const ret = published.filter(s => s.stats.avgViewPercentage != null).sort((a, b) => b.stats.avgViewPercentage - a.stats.avgViewPercentage);
+    if (ret.length >= 3) recommendations.push({ text: `Model pacing on “${ret[0].package?.title || ret[0].title}”`, evidence: `${ret[0].stats.avgViewPercentage.toFixed(0)}% average viewed` });
+  }
+  return {
+    production: { stories: all.length, published: all.filter(s => s.status === 'published').length, inProduction: all.filter(s => s.status === 'in_production').length, stageTimes, failures: failed.length, qc: { reports: qcReports.length, pass: qcReports.filter((r: any) => r.verdict.startsWith('PASS')).length, avgScore: qcReports.length ? Math.round(qcReports.reduce((a: number, r: any) => a + r.score, 0) / qcReports.length) : null }, spendMonthUsd: +monthSpend().toFixed(2) },
+    videos: published.map(s => ({ id: s.id, title: s.package?.title || s.title, category: s.category, thumbnail: s.package?.thumbnail, hook: currentScript(s)?.hook, history: s.statsHistory || [], ...s.stats })),
+    byCategory, byHook, byEvergreen, byThumb, anomalies, recommendations, youtube: youtubeStatus(),
+    note: published.length < 3 ? 'Comparisons and recommendations need at least 3 published videos with synced YouTube statistics.' : null,
+  };
+}));
 
-  if (!claimableJob) return res.json({ job: null });
+// ---------------------------------------------------------------- static
+app.use('/media', express.static(MEDIA_DIR, { fallthrough: false }));
+// Exported pages are /<route>.html next to a /<route>/ data folder; serve the page for clean URLs.
+app.get(/^\/[\w-]+$/, (req, res, next) => { const f = path.join(UI_DIR, `${req.path.slice(1)}.html`); existsSync(f) ? res.sendFile(f) : next(); });
+app.use(express.static(UI_DIR, { redirect: false }));
+app.use((req, res) => { if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Not found' }); const nf = path.join(UI_DIR, '404.html'); existsSync(nf) ? res.status(404).sendFile(nf) : res.status(404).send('Not found'); });
 
-  const updatedJob = { ...claimableJob, status: 'processing', startedAt: new Date(), workerId };
-  await db.saveJob(updatedJob);
-  res.json({ job: updatedJob });
+const server = app.listen(PORT, HOST, () => {
+  console.log(`LV_READY http://${HOST}:${PORT}`);
+  events.log('info', 'ops', `Service started on ${HOST}:${PORT}`);
+  if (process.env.LV_NO_LOOPS !== '1') startLoops();
 });
-
-app.post('/api/worker/heartbeat', async (req, res) => {
-  console.log(`[Heartbeat] ${req.body.workerId} online`);
-  res.json({ status: 'acknowledged' });
-});
-
-app.post('/api/job-update', async (req, res) => {
-  const { jobId, status, progress } = req.body;
-  const jobs = await db.getJobs();
-  const job = jobs.find((j: any) => j.id === jobId);
-  if (!job) return res.status(404).json({ error: 'Job not found' });
-
-  await db.saveJob({ ...job, status, progress, updatedAt: new Date() });
-  res.json({ status: 'updated' });
-});
-
-// Automation
-app.post('/api/automation/tick', async (req, res) => {
-  await coordinator.tick();
-  res.json({ status: 'ticked' });
-});
-
-// Publishing
-app.post('/api/publish', async (req, res) => {
-  const result = await publishingManager.publishVideo(req.body);
-  res.json(result);
-});
-
-const PORT = 3001;
-app.listen(PORT, () => {
-  console.log(`Luxury Vault Backend running on port ${PORT}`);
-});
+server.on('error', (e: any) => { console.error(`LV_FATAL ${e.message}`); process.exit(1); });
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => { events.log('info', 'ops', 'Service stopping'); server.close(); process.exit(0); });

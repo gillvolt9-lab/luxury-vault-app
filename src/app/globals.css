@@ -1,82 +1,65 @@
 @import "tailwindcss";
 
+/* Luxury Vault design tokens — black foundation, gold primary accent, rose-gold secondary, silver neutrals. */
 @theme {
-  --color-vault-black: #030303;
-  --color-vault-dark: #0a0a0a;
-  --color-vault-gray: #1a1a1a;
-  --color-vault-gold: #D4AF37;
-  --color-vault-gold-light: #F9E4B7;
-  --color-vault-silver: #C0C0C0;
-  --color-vault-silver-light: #E8E8E8;
-  --color-vault-white: #F5F5F5;
+  --color-bg: #070707;
+  --color-surface: #0d0d0e;
+  --color-surface-2: #131314;
+  --color-surface-3: #1a1a1c;
+  --color-line: #1f1f22;
+  --color-line-2: #2b2b2f;
+  --color-ink: #ecebe7;
+  --color-ink-2: #b4b2ad;
+  --color-ink-3: #77756f;
+  --color-gold: #d4b062;
+  --color-gold-2: #ecc976;
+  --color-gold-ink: #1a1408;
+  --color-rose: #e3ad9c;
+  --color-silver: #c7cad0;
+  --color-ok: #6cc391;
+  --color-warn: #e3aa55;
+  --color-bad: #e2706b;
+  --color-info: #86a9de;
+  --font-display: "Bodoni 72", "Didot", "Playfair Display", Georgia, serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, monospace;
+  --animate-fade: fade 0.25s ease-out;
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 }
 
-:root {
-  --background: var(--color-vault-black);
-  --foreground: var(--color-vault-white);
+:root { color-scheme: dark; }
+html, body { background: var(--color-bg); color: var(--color-ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; font-size: 13px; }
+body { overflow: hidden; }
+::selection { background: color-mix(in srgb, var(--color-gold) 35%, transparent); }
+:focus-visible { outline: 2px solid var(--color-gold); outline-offset: 2px; border-radius: 6px; }
+
+@layer components {
+.font-display { font-family: var(--font-display); letter-spacing: 0.01em; }
+.tabular { font-variant-numeric: tabular-nums; }
+.gold-text { background: linear-gradient(100deg, #b8913f, #f1d590 45%, #c9a14e); -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+.card { background: linear-gradient(180deg, #0f0f10, #0b0b0c); border: 1px solid var(--color-line); border-radius: 12px; }
+.card-hover { transition: border-color .2s, background .2s; }
+.card-hover:hover { border-color: var(--color-line-2); background: #111112; }
+.inset { background: var(--color-surface-2); border: 1px solid var(--color-line); border-radius: 8px; }
+
+.input { background: #0a0a0b; border: 1px solid var(--color-line-2); border-radius: 8px; padding: 7px 10px; color: var(--color-ink); outline: none; transition: border-color .15s; width: 100%; }
+.input:focus { border-color: color-mix(in srgb, var(--color-gold) 60%, transparent); }
+.input:disabled { opacity: .5; }
+select.input { appearance: none; background-image: linear-gradient(45deg, transparent 50%, #888 50%), linear-gradient(135deg, #888 50%, transparent 50%); background-position: calc(100% - 14px) 50%, calc(100% - 10px) 50%; background-size: 4px 4px; background-repeat: no-repeat; padding-right: 26px; }
+
+.label { font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--color-ink-3); font-weight: 600; }
 }
 
-body {
-  background-color: var(--background);
-  color: var(--foreground);
-  overflow-x: hidden;
-  -webkit-font-smoothing: antialiased;
-  letter-spacing: -0.01em;
-}
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #232325; border-radius: 8px; }
+::-webkit-scrollbar-thumb:hover { background: #333336; }
+::-webkit-scrollbar-track { background: transparent; }
 
-.premium-border {
-  @apply border border-vault-gray hover:border-vault-gold/30 transition-all duration-500;
-  box-shadow: 0 0 15px rgba(0, 0, 0, 0.8), inset 0 0 10px rgba(212, 175, 55, 0.03);
-}
+.skeleton { background: linear-gradient(90deg, #141415 25%, #1c1c1e 50%, #141415 75%); background-size: 200% 100%; animation: shimmer 1.4s infinite; border-radius: 6px; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+.pulse-dot { animation: pulse 2s infinite; }
+@keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 
-.gold-gradient {
-  @apply bg-gradient-to-r from-vault-gold via-vault-gold-light to-vault-gold;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-.silver-gradient {
-  @apply bg-gradient-to-r from-vault-silver via-vault-silver-light to-vault-silver;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-.vault-glass {
-  @apply bg-vault-dark/60 backdrop-blur-2xl border border-vault-gold/10;
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.8);
-}
-
-.vault-card {
-  @apply bg-gradient-to-br from-[#0f0f0f] to-vault-black border border-vault-gray;
-  transition: all 0.4s cubic-bezier(0.23, 1, 0.32, 1);
-}
-
-.vault-card:hover {
-  @apply border-vault-gold/40;
-  box-shadow: 0 0 30px rgba(212, 175, 55, 0.08);
-  transform: translateY(-4px);
-}
-
-.vault-input {
-  @apply bg-vault-black border border-vault-gray text-vault-white focus:border-vault-gold/50 transition-all outline-none;
-}
-
-.status-pill {
-  @apply px-2 py-0.5 rounded-full text-[10px] font-mono uppercase tracking-tighter border;
-}
-
-::-webkit-scrollbar {
-  width: 4px;
-}
-
-::-webkit-scrollbar-track {
-  @apply bg-vault-black;
-}
-
-::-webkit-scrollbar-thumb {
-  @apply bg-vault-gray rounded-full;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  @apply bg-vault-gold;
-}
+.brand-gradient { background: radial-gradient(120% 140% at 85% 0%, #3b2c13 0%, #141009 45%, #0a0a0a 100%); }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

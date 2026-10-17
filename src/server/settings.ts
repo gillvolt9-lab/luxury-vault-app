@@ -1,0 +1,69 @@
+import { kv, events } from './db';
+
+export const DEFAULT_SETTINGS = {
+  runner: {
+    state: 'paused' as 'running' | 'paused' | 'stopped',
+    videosPerWeek: 10,
+    slots: ['10:00', '14:00', '18:00', '22:00'],
+    days: [1, 2, 3, 4, 5] as number[], // 0=Sun
+    timezone: 'America/New_York',
+    prepHours: 3,
+    priority: 'quality' as 'quality' | 'speed',
+    approval: 'manual' as 'manual' | 'auto_on_pass',
+    qcMinScore: 80,
+    maxAttempts: 3,
+    maxActive: 3,
+    autoDiscover: true,
+    useLocal: true,
+    useCloud: false,
+    monthlyBudgetUsd: 25,
+    perVideoBudgetUsd: 2,
+    format: 'shorts' as 'shorts' | 'landscape',
+  },
+  goals: {
+    topics: ['luxury watches', 'supercars', 'luxury hotels', 'superyachts', 'private islands', 'haute couture', 'fine jewelry', 'luxury real estate'],
+    maxCategoryShare: 0.35, // diversity control: no category above this share of the last 20
+    evergreenRatio: 0.5,
+  },
+  llm: { provider: 'ollama' as 'ollama' | 'openai', model: 'qwen3.5:9b', openaiModel: 'gpt-4o-mini', ollamaUrl: 'http://127.0.0.1:11434' },
+  voice: { voice: 'Daniel', rate: 175, targetLufs: -14 },
+  captions: { theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 5, burnIn: true, safeBottomPct: 22 },
+  brand: {
+    bannedPhrases: ['in today\'s video', 'smash that like', 'without further ado', 'game-changer', 'you won\'t believe'],
+    channelName: 'Luxury Vault',
+  },
+  pronunciations: { 'Patek Philippe': 'Pah-tek Fill-eep', 'Hermès': 'Air-mez', 'Porsche': 'Por-shuh', 'Lamborghini': 'Lam-bor-ghee-nee' } as Record<string, string>,
+  notifications: { native: true, onFailure: true, onPublish: true, onApproval: true },
+};
+export type Settings = typeof DEFAULT_SETTINGS;
+
+export function getSettings(): Settings {
+  const s = kv.get('settings', {} as any);
+  return Object.fromEntries(Object.entries(DEFAULT_SETTINGS).map(([k, v]) =>
+    [k, Array.isArray(v) || typeof v !== 'object' || k === 'pronunciations' ? (s[k] ?? v) : { ...v, ...(s[k] || {}) }])) as Settings;
+}
+
+const SLOT = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Validate + merge a partial settings patch. Throws on invalid input. */
+export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Settings {
+  const cur = getSettings() as any;
+  for (const [k, v] of Object.entries(patch)) {
+    if (!(k in DEFAULT_SETTINGS)) throw new Error(`Unknown settings section: ${k}`);
+    cur[k] = k === 'pronunciations' ? v : { ...cur[k], ...v };
+  }
+  const r = cur.runner as Settings['runner'];
+  if (!['running', 'paused', 'stopped'].includes(r.state)) throw new Error('Invalid runner state');
+  if (!Array.isArray(r.slots) || !r.slots.every(s => SLOT.test(s))) throw new Error('Slots must be HH:MM');
+  r.slots = [...new Set(r.slots)].sort();
+  if (!r.days.every(d => Number.isInteger(d) && d >= 0 && d <= 6)) throw new Error('Days must be 0-6');
+  try { new Intl.DateTimeFormat('en', { timeZone: r.timezone }); } catch { throw new Error(`Unknown timezone ${r.timezone}`); }
+  for (const [key, min, max] of [['videosPerWeek', 0, 100], ['prepHours', 0.5, 72], ['qcMinScore', 0, 100], ['maxAttempts', 1, 10], ['maxActive', 1, 20], ['monthlyBudgetUsd', 0, 10000], ['perVideoBudgetUsd', 0, 1000]] as const) {
+    const v = Number((r as any)[key]);
+    if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${key} must be between ${min} and ${max}`);
+    (r as any)[key] = v;
+  }
+  kv.set('settings', cur);
+  events.log('info', 'settings', `Settings updated: ${Object.keys(patch).join(', ')}`, undefined, patch.runner ? { runner: patch.runner } : undefined);
+  return getSettings();
+}
