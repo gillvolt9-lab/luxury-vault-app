@@ -30,7 +30,10 @@ export async function handoffStatus() {
   const local = kv.get('vault_owner', null as any) || { owner: 'mac' };
   const cfg = storageConfig();
   if (!cfg) return { local, storage: false };
-  const [remote, running, state] = await Promise.all([readJson(cfg, OWNER_KEY), readJson(cfg, RUNNING_KEY), headObject(cfg, STATE_KEY)]);
+  let remote, running, state;
+  // Unreachable or capped storage is a status to show, not an error: the local owner record is still known.
+  try { [remote, running, state] = await Promise.all([readJson(cfg, OWNER_KEY), readJson(cfg, RUNNING_KEY), headObject(cfg, STATE_KEY)]); }
+  catch (e: any) { return { local, storage: true, remote: null, running: null, state: null, remoteError: `Cloud storage unreachable (${String(e.message).slice(0, 120)}) — e.g. the Backblaze daily download cap; resets at 00:00 GMT` }; }
   const runActive = !!running && Date.now() - Date.parse(running.startedAt) < RUN_FRESH_MS;
   return { local, storage: true, remote, running: runActive ? running : null, state };
 }
@@ -63,7 +66,8 @@ export async function handOff(to: 'cloud' | 'mac', opts: { acceptance?: boolean 
       throw e;
     }
   }
-  const st = await handoffStatus();
+  const st: any = await handoffStatus();
+  if (st.remoteError) throw Object.assign(new Error(`Can't take back now: ${st.remoteError}. Nothing was changed.`), { status: 503 });
   if (st.running) throw Object.assign(new Error(`A cloud run started at ${st.running.startedAt} is still working — take back after it finishes`), { status: 409 });
   if (!st.state) throw Object.assign(new Error('No cloud state found to take back'), { status: 404 });
   const file = path.join(dir, `cloud-state-${Date.now()}.db`);

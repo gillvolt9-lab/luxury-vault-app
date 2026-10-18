@@ -261,3 +261,16 @@ test('media pull respects a byte budget and resumes without re-downloading', asy
   const second = await h.pullMedia(cfg, 2500);
   assert.equal(second.downloaded, 1); assert.equal(second.pending, 0, 'resumes with only what is left');
 });
+
+test('hand-off status survives unreachable storage, and take-back refuses without changing anything', async () => {
+  const h = await import('../src/server/handoff');
+  m.kv.set('vault_owner', { owner: 'cloud', at: 'x' });
+  const saved = m.getSettings().cloud.storage.endpoint;
+  m.updateSettings({ cloud: { storage: { endpoint: 'http://127.0.0.1:9' } } });
+  const st: any = await h.handoffStatus();
+  assert.equal(st.local.owner, 'cloud'); assert.match(st.remoteError, /unreachable/);
+  await assert.rejects(h.handOff('mac'), /Can't take back now/);
+  assert.equal(m.kv.get('vault_owner', null).owner, 'cloud', 'ownership unchanged');
+  m.updateSettings({ cloud: { storage: { endpoint: saved } } });
+  m.kv.set('vault_owner', { owner: 'mac', at: 'y' });
+});

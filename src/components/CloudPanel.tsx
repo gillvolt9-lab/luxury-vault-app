@@ -78,6 +78,7 @@ function Handoff() {
           ? <ActionButton size="sm" disabled={!!d.running} action={() => api('/api/cloud/handoff', { body: { to: 'mac' } })} success="Taken back — quit and reopen Luxury Vault to load the cloud's work" onDone={q.reload}>Take back to this Mac</ActionButton>
           : <ActionButton size="sm" action={() => api('/api/cloud/handoff', { body: { to: 'cloud' } })} success="Handed to the cloud — this Mac stops scheduling" onDone={q.reload}>Hand off to cloud</ActionButton>)}
         {d?.storage && !cloud && <ActionButton size="sm" variant="ghost" action={() => api('/api/cloud/handoff', { body: { to: 'cloud', acceptance: true } })} success="Acceptance run handed to the cloud — shut your Mac down; the next cloud run produces it" onDone={q.reload}>Hand off + start acceptance run</ActionButton>}</div>
+      {d?.remoteError && <div className="text-[11.5px] text-warn mb-1">{d.remoteError}</div>}
       <div className="text-[11.5px] text-ink-3">{!d ? 'Checking…' : !d.storage ? 'Configure and test object storage first.' : d.running ? `A cloud run is working now (started ${fmt.ago(d.running.startedAt)}).` : cloud ? 'This Mac neither schedules nor claims jobs. Edits made here before taking back will be replaced by the cloud state.' : 'Hand off uploads a verified snapshot; the cloud runs every 3 hours.'}</div>
     </div>
   );
