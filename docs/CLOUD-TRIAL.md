@@ -27,6 +27,14 @@ approves exactly that video version; a changed video needs a new code. Approval 
    opens, so the Mac doesn't start producing). Both need `LV_DATA_DIR="$HOME/Library/Application Support/com.luxuryvault.app.main"`.
 4. Open the app; review/approve on the Mac as usual.
 
+## Cold cache / Backblaze download cap
+Cloud runs download from B2 only the media of stories still in production/approved (plus their library footage and
+sound effects), skip files restored from GitHub's cache, and refuse — before downloading anything — when a run's plan
+exceeds `LV_B2_RUN_BUDGET_MB` (default 300). Logs show `B2 fetch plan: …` and `B2 media download: N file(s), B bytes`.
+Uploads never delete. When the B2 daily cap is reached, runs skip with "vault ownership unreadable" until 00:00 GMT.
+At take-back, media comes home at most `LV_PULL_BUDGET_MB` (default 600) per call; finish later with
+`LV_DATA_DIR=… node ~/Applications-Backup/lv-tools/pull.cjs` (skips files already on the Mac).
+
 ## Rollback
 Pre-launch database copy: `~/Applications-Backup/vault-snapshots/pre-launch-*.db` (restore via Diagnostics & backup →
 Restore). Off-site copies: bucket `backups/` (newest 14). App versions: `~/Applications-Backup/Luxury Vault 0.8.*.app`.
@@ -35,5 +43,5 @@ Restore). Off-site copies: bucket `backups/` (newest 14). App versions: `~/Appli
 - Groq free plan only (≈4 requests / 6.5K tokens per video measured); Gemini is blocked until confirmed free.
 - AI frame check (vision QC) is skipped in the cloud (no free vision provider confirmed); QC still requires all other checks.
 - GitHub Free: 2,000 Actions minutes/month (measured ~2 min idle run, ~5 min per produced video).
-- Backblaze free allowance: media is cached in GitHub; a cold cache late in the month re-downloads the whole media folder.
+- Backblaze daily download allowance: UNVERIFIED exact size (blocked at 100% on 2026-10-18 after ~1 GB of setup traffic).
 - One stale GitHub run record (39157154400, old code, never started) cannot be cancelled or deleted by the API.

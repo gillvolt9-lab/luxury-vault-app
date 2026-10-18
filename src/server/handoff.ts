@@ -82,17 +82,20 @@ export async function handOff(to: 'cloud' | 'mac', opts: { acceptance?: boolean 
 }
 
 /** Bring the cloud's media home: downloads files missing here; never overwrites a local file (a differing one is reported). */
-export async function pullMedia(cfg: S3Config) {
-  let downloaded = 0, bytes = 0; const conflicts: string[] = [];
+export async function pullMedia(cfg: S3Config, budgetBytes = Number(process.env.LV_PULL_BUDGET_MB || 600) * 1e6) {
+  // Byte budget per call (B2 free download allowance is daily): stops early and reports what is pending; re-run later.
+  let downloaded = 0, bytes = 0, pending = 0, pendingBytes = 0; const conflicts: string[] = [];
   for (const o of await listObjects(cfg, 'media/')) {
     const rel = o.key.slice('media/'.length);
     const dest = path.resolve(MEDIA_DIR, rel);
     if (!rel || !dest.startsWith(MEDIA_DIR + path.sep)) continue; // never write outside the media folder
     if (existsSync(dest)) { if (statSync(dest).size !== o.size) conflicts.push(rel); continue; }
+    if (bytes + o.size > budgetBytes) { pending++; pendingBytes += o.size; continue; }
     mkdirSync(path.dirname(dest), { recursive: true });
     const data = await getObject(cfg, o.key);
     if (data.length !== o.size) throw new Error(`Incomplete download of ${rel} (${data.length}/${o.size} bytes)`);
     writeFileSync(dest, data); downloaded++; bytes += data.length;
   }
-  return { downloaded, bytes, conflicts };
+  if (pending) events.log('warn', 'cloud', `Media pull paused at the ${Math.round(budgetBytes / 1e6)} MB budget: ${pending} file(s), ${Math.round(pendingBytes / 1e6)} MB still in the cloud — run the pull again tomorrow`);
+  return { downloaded, bytes, conflicts, pending, pendingBytes };
 }

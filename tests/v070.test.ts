@@ -251,3 +251,13 @@ test('a failed hand-off leaves the Mac as owner (rollback reads the previous own
   const failed = m.docs.list('story').find((s: any) => s.acceptance?.verdict === 'FAILED');
   assert.ok(failed && m.jobs.list({ storyId: failed.id }).every((j: any) => j.status === 'cancelled'));
 });
+
+test('media pull respects a byte budget and resumes without re-downloading', async () => {
+  const h = await import('../src/server/handoff');
+  const cfg = m.storageConfig();
+  for (const n of ['a', 'b', 'c']) objects.set(`media/stories/budget/${n}.bin`, Buffer.alloc(1000, 1));
+  const first = await h.pullMedia(cfg, 2500);
+  assert.equal(first.downloaded, 2); assert.equal(first.pending, 1); assert.equal(first.pendingBytes, 1000);
+  const second = await h.pullMedia(cfg, 2500);
+  assert.equal(second.downloaded, 1); assert.equal(second.pending, 0, 'resumes with only what is left');
+});

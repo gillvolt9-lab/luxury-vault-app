@@ -103,3 +103,33 @@ test('review: one consolidated daily digest (from 17:00 local), listing each vid
   assert.match(n.message, /rv3@1/); assert.match(n.message, /Each needs its own approval/);
   assert.equal(m.docs.list('notification').filter((x: any) => x.message === 'Ready for your approval').length, 0, 'no per-video approval emails');
 });
+
+test('cloud fetch plan (scripts/b2_fetch.py): only active stories + their library files, cached files skipped, over-budget refused before any download', () => {
+  const { mkdtempSync, writeFileSync, mkdirSync, existsSync, chmodSync } = require('node:fs');
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const os = require('node:os');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lv-fetch-')), data = path.join(dir, 'data'), src = path.join(dir, 'bucket'), bin = path.join(dir, 'bin');
+  for (const d of [data, src, bin, path.join(data, 'media', 'stories', 'act')]) mkdirSync(d, { recursive: true });
+  const { DatabaseSync } = require('node:sqlite'); const db = new DatabaseSync(path.join(data, 'vault.db'));
+  db.exec("CREATE TABLE docs (kind TEXT, id TEXT, status TEXT, data TEXT)");
+  const put = (kind: string, id: string, status: string, d: any) => db.prepare('INSERT INTO docs VALUES (?,?,?,?)').run(kind, id, status, JSON.stringify(d));
+  put('story', 'act', 'in_production', {}); put('story', 'old', 'awaiting_approval', {}); put('story', 'pub', 'published', {});
+  put('asset', 'a1', null as any, { file: '/media/library/used.jpg', usage: ['act', 'old'] }); put('asset', 'a2', null as any, { file: '/media/library/unused.jpg', usage: ['old'] });
+  db.close();
+  const objs: [string, number][] = [['media/stories/act/voice.wav', 100], ['media/stories/act/cached.srt', 7], ['media/stories/old/render.mp4', 5000], ['media/stories/pub/render.mp4', 5000], ['media/library/used.jpg', 300], ['media/library/unused.jpg', 4000], ['media/library/sfx/tick.m4a', 20]];
+  for (const [k, n] of objs) { mkdirSync(path.dirname(path.join(src, k)), { recursive: true }); writeFileSync(path.join(src, k), Buffer.alloc(n, 1)); }
+  writeFileSync(path.join(data, 'media', 'stories', 'act', 'cached.srt'), Buffer.alloc(7, 1)); // restored from cache
+  writeFileSync(path.join(dir, 'list.json'), JSON.stringify(objs));
+  // aws stand-in: lists from list.json, "downloads" by copying from the fake bucket, and logs every download it serves.
+  writeFileSync(path.join(bin, 'aws'), `#!/bin/sh\nif [ "$2" = list-objects-v2 ]; then cat ${dir}/list.json; exit 0; fi\nfor a; do last2="$last1"; last1="$a"; done\nkey=$(echo "$last2" | sed 's#s3://[^/]*/##'); echo "$key" >> ${dir}/served; cp "${src}/$key" "$last1"\n`);
+  chmodSync(path.join(bin, 'aws'), 0o755);
+  const run = (budget: string) => spawnSync('python3', [path.join(__dirname, '..', '..', 'scripts', 'b2_fetch.py'), 's3://bkt', data, 'http://x', budget], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  const refused = run('0.0001');
+  assert.equal(refused.status, 3); assert.match(refused.stdout, /refusing before any download/); assert.equal(existsSync(path.join(dir, 'served')), false, 'nothing downloaded');
+  const ok = run('1');
+  assert.equal(ok.status, 0, ok.stderr);
+  const served = require('node:fs').readFileSync(path.join(dir, 'served'), 'utf8').trim().split('\n').sort();
+  assert.deepEqual(served, ['media/library/sfx/tick.m4a', 'media/library/used.jpg', 'media/stories/act/voice.wav']);
+  assert.match(ok.stdout, /3 file\(s\), 420 bytes needed; 1 already cached; 3 not needed/);
+  void execFileSync;
+});

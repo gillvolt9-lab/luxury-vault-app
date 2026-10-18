@@ -49,7 +49,7 @@ jobs:
             echo "Trial active until $end (now $now)"
           fi
           if [ "${{ github.event_name }}" = schedule ] && [ "${{ vars.LV_SCHEDULE }}" != on ]; then echo "Schedule is off (repository variable LV_SCHEDULE != on) — skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if ! $S3 cp "$BUCKET/state/owner.json" owner.json 2>/dev/null; then echo "No handoff yet — skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! $S3 cp "$BUCKET/state/owner.json" owner.json 2> owner.err; then echo "Could not read state/owner.json — no hand-off yet, or B2 unreachable / download cap reached: $(head -c 300 owner.err)"; echo "::warning::Skipped: vault ownership unreadable (see log)"; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
           owner=$(python3 -c "import json;print(json.load(open('owner.json'))['owner'])")
           echo "Vault owner: $owner"; [ "$owner" = cloud ] && echo "go=yes" >> "$GITHUB_OUTPUT" || echo "go=no" >> "$GITHUB_OUTPUT"
 
@@ -97,12 +97,9 @@ jobs:
           mkdir -p "$DATA/media" "$DATA/backups"
           $S3 cp "$BUCKET/state/vault.db" "$DATA/vault.db"
           python3 -c "import sqlite3,sys;r=sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0];assert r=='ok',r" "$DATA/vault.db"
-          # Download only what differs (missing or different size); --delete mirrors the bucket into the local copy only.
-          before=$(du -sk "$DATA/media" | cut -f1)
-          aws s3 --endpoint-url "${{ vars.S3_ENDPOINT }}" sync "$BUCKET/media/" "$DATA/media/" --size-only --delete --no-progress > sync.log   # fails the run on error
-          n=$(grep -c '^download:' sync.log || true)
-          bytes=$(grep '^download:' sync.log | sed 's/.* to //' | xargs -r -d '\n' stat -c %s | awk '{s+=$1} END {print s+0}')
-          echo "B2 media download: $n file(s), $bytes bytes; local media $(du -sh "$DATA/media" | cut -f1) (was $((before/1024)) MB from cache); lane $LANE"
+          # Download only media this run can use (active stories + their library files), within a byte budget, so a cold
+          # GitHub cache can't exhaust the B2 daily allowance. Over budget → stop before any download (exit 3).
+          python3 scripts/b2_fetch.py "$BUCKET" "$DATA" "${{ vars.S3_ENDPOINT }}" "${{ vars.LV_B2_RUN_BUDGET_MB || '300' }}"
           echo "B2 state download: $(stat -c %s "$DATA/vault.db") bytes"
 
       - name: Work the queue (exits when idle or after 40 min)
@@ -147,7 +144,8 @@ jobs:
           python3 -c "import sqlite3,sys;r=sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0];assert r=='ok',r" ../state-out.db
           $S3 cp "$BUCKET/state/owner.json" owner.json
           [ "$(python3 -c "import json;print(json.load(open('owner.json'))['owner'])")" = cloud ] || { echo "Mac took the vault back — not overwriting"; exit 0; }
-          $S3 sync "$DATA/media/" "$BUCKET/media/" --delete
+          # Upload new/changed files only; never --delete (a runner holds only part of the media, by design).
+          $S3 sync "$DATA/media/" "$BUCKET/media/" --size-only
           $S3 cp ../state-out.db "$BUCKET/state/vault.db"
           $S3 cp ../state-out.db "$BUCKET/backups/vault-$(date -u +%Y-%m-%dT%H-%M-%SZ).db"
           aws s3 --endpoint-url "${{ vars.S3_ENDPOINT }}" ls "$BUCKET/backups/" | awk '{print $4}' | grep '^vault-' | sort -r | tail -n +15 | xargs -r -I{} $S3 rm "$BUCKET/backups/{}"   # keep 14

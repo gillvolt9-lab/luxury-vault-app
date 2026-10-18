@@ -364,7 +364,11 @@ async function materialize(story: Doc, cand: any): Promise<{ file: string; kind:
   if (cand.assetId) { const a = docs.get('asset', cand.assetId); if (a) { docs.put('asset', { id: a.id, usage: [...new Set([...(a.usage || []), story.id])] }); return { file: abs(a.file), kind: a.type === 'image' ? 'image' : 'video' }; } }
   if (!cand.downloadUrl) return null;
   const known = docs.list('asset').find(a => a.originUrl === cand.downloadUrl);
-  if (known) { docs.put('asset', { id: known.id, usage: [...new Set([...(known.usage || []), story.id])] }); return { file: abs(known.file), kind: known.type === 'image' ? 'image' : 'video' }; }
+  if (known) {
+    // A cloud runner may not hold every library file (only active stories' media is fetched): re-fetch from the origin.
+    if (!existsSync(abs(known.file))) { mkdirSync(path.dirname(abs(known.file)), { recursive: true }); await download(cand.downloadUrl, abs(known.file)); }
+    docs.put('asset', { id: known.id, usage: [...new Set([...(known.usage || []), story.id])] }); return { file: abs(known.file), kind: known.type === 'image' ? 'image' : 'video' };
+  }
   const dir = path.join(MEDIA_DIR, 'library'); mkdirSync(dir, { recursive: true });
   const ext = path.extname(new URL(cand.downloadUrl).pathname).toLowerCase() || (cand.kind === 'video' ? '.mp4' : '.jpg');
   const dest = path.join(dir, `${cand.source}-${uid()}${ext}`);
