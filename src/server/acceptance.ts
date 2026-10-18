@@ -25,7 +25,7 @@ export function startAcceptance(title?: string) {
 
 /** Advance (schedule + store once QC passed) and evaluate. Idempotent; safe to call from the scheduler or a GET. */
 export async function evaluateAcceptance(id: string) {
-  let st = docs.get('story', id);
+  const st = docs.get('story', id);
   if (!st?.acceptance) throw Object.assign(new Error('Not an acceptance run'), { status: 404 });
   const js = jobs.list({ storyId: id, limit: 100 });
   const stages = STAGE_KINDS.map(k => { const j = js.filter(x => x.kind === k).sort((a, b) => (b.finished_at || '').localeCompare(a.finished_at || ''))[0]; return { stage: k, status: j?.status || 'pending', worker: j?.worker || null, finishedAt: j?.finished_at || null, error: j?.error || null }; });
@@ -60,7 +60,8 @@ export async function evaluateAcceptance(id: string) {
   const verdict = done ? st.acceptance.verdict : failed ? 'FAILED' : !allDone ? 'RUNNING'
     : Object.values(checks).every(Boolean) ? 'PASS_MAC_OFF' : checks.serverRole ? 'COMPLETED_WITH_GAPS' : 'COMPLETED_ON_DESKTOP';
   const result = { id, title: st.title, startedAt: st.acceptance.startedAt, role: st.acceptance.role, verdict, checks, stages, qc: qc ? { verdict: qc.verdict, score: qc.score } : null, slot: st.slot || null, files: onDisk, stored, macWorkers, macJobs, publishingMode: getSettings().publishing.mode, evaluatedAt: new Date().toISOString() };
-  if (verdict !== 'RUNNING' && !st.acceptance.finishedAt) { docs.put('story', { id, acceptance: { ...st.acceptance, finishedAt: new Date().toISOString(), verdict } }); events.log(verdict === 'PASS_MAC_OFF' ? 'success' : 'warn', 'acceptance', `Acceptance run ${verdict}`, id); }
+  if (done && st.acceptance.checks) return { ...result, checks: st.acceptance.checks, stored: st.acceptance.stored }; // report what was recorded at finish
+  if (verdict !== 'RUNNING' && !st.acceptance.finishedAt) { docs.put('story', { id, acceptance: { ...st.acceptance, finishedAt: new Date().toISOString(), verdict, checks, stored } }); events.log(verdict === 'PASS_MAC_OFF' ? 'success' : 'warn', 'acceptance', `Acceptance run ${verdict}`, id); }
   return result;
 }
 

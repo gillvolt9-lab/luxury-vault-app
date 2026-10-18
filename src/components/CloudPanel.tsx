@@ -83,7 +83,7 @@ function Handoff() {
   );
 }
 
-const CHECK_LABEL: Record<string, string> = { serverRole: 'Ran on a cloud server', allStagesDone: 'All 7 stages completed', qcPassed: 'QC passed', artifactsOnDisk: 'Video, thumbnail, captions on disk', stored: 'Stored in object storage', scheduled: 'A free slot exists (not assigned)', noMacWorkerActivity: 'No Mac worker active during the run' };
+const CHECK_LABEL: Record<string, string> = { serverRole: 'Ran on a cloud server', allStagesDone: 'All 7 stages completed', qcPassed: 'QC passed', artifactsOnDisk: 'Video, thumbnail, captions on disk', stored: 'Stored in object storage', scheduled: 'A free slot exists (not assigned)', noMacWorkerActivity: 'No Mac worker or job involved (cannot detect whether the Mac was powered off)' };
 function Acceptance({ role }: { role: string }) {
   const q = useApi<any[]>('/api/acceptance', 15000);
   const toast = useToast();
@@ -94,7 +94,7 @@ function Acceptance({ role }: { role: string }) {
         <ActionButton size="sm" disabled={run?.verdict === 'RUNNING'} action={() => api('/api/acceptance', { body: {} })} success="Acceptance run started — turn your Mac off and check back from your phone" onDone={q.reload}>Start acceptance run</ActionButton>
         {role === 'all' && <span className="text-[11px] text-warn">On the desktop this can only report “completed on desktop”; run it on the deployed server to prove Mac-off operation.</span>}</div>
       {run ? <div className="text-[12px] space-y-1">
-        <div className="flex items-center gap-2"><Badge tone={run.verdict === 'PASS_MAC_OFF' ? 'ok' : run.verdict === 'RUNNING' ? 'info' : run.verdict === 'FAILED' ? 'bad' : 'warn'}>{run.verdict.replace(/_/g, ' ')}</Badge><span className="truncate">{run.title}</span><span className="text-ink-3">started {fmt.ago(run.startedAt)}</span></div>
+        <div className="flex items-center gap-2"><Badge tone={run.verdict === 'PASS_MAC_OFF' ? 'ok' : run.verdict === 'RUNNING' ? 'info' : run.verdict === 'FAILED' ? 'bad' : 'warn'}>{run.verdict === 'PASS_MAC_OFF' ? 'PASS — no Mac involvement' : run.verdict.replace(/_/g, ' ')}</Badge><span className="truncate">{run.title}</span><span className="text-ink-3">started {fmt.ago(run.startedAt)}</span></div>
         <div className="grid grid-cols-2 gap-x-6">{Object.entries(run.checks).map(([k, v]: any) => <div key={k} className={v ? 'text-ok' : 'text-ink-3'}>{v ? '✓' : '○'} {CHECK_LABEL[k] || k}</div>)}</div>
         <div className="text-[11px] text-ink-3">Stages: {run.stages.map((st: any) => `${st.stage} ${st.status}${st.worker ? ` (${st.worker})` : ''}`).join(' · ')}</div>
         {run.macWorkers.length > 0 && <div className="text-[11px] text-warn">Mac activity seen: {run.macWorkers.map((w: any) => w.id).join(', ')}</div>}

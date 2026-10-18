@@ -88,7 +88,7 @@ const getTools = async () => (toolCache ??= await tools());
 
 const slim = (x: any) => ({ id: x.id, title: x.package?.title || x.title, status: x.status, phase: phase(x, jobs.list({ storyId: x.id, limit: 1 })[0]), category: x.category, slot: x.slot, score: x.score, stage: nextStage(x), thumbnail: x.package?.thumbnail || x.research?.sources?.find((s: any) => s.image)?.image || null, publication: x.publication, blockedReason: x.blockedReason, qc: x.qc?.[0] ? { verdict: x.qc[0].verdict, score: x.qc[0].score } : null, updatedAt: x.updatedAt, createdAt: x.createdAt });
 
-app.get('/api/health', h(() => ({ ok: true, app: 'luxury-vault', role: ROLE, ...(LOOPBACK ? { pid: process.pid, dataDir: DATA_DIR } : {}) })));
+app.get('/api/health', h(() => ({ ok: true, app: 'luxury-vault', version: require('../../package.json').version, role: ROLE, ...(LOOPBACK ? { pid: process.pid, dataDir: DATA_DIR } : {}) })));
 // Readiness: can this instance actually do its job right now (database writable, disk space, tools for its role)?
 app.get('/api/ready', h(async (_req, res) => {
   const checks: Record<string, any> = {};

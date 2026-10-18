@@ -337,6 +337,9 @@ export const handedOff = () => !BATCH && kv.get('vault_owner', null as any)?.own
 function batchWatch() {
   const started = Date.now(), budget = Math.max(5, Number(process.env.LV_BATCH_MINUTES) || 40) * 60_000;
   let idleChecks = 0;
+  // Housekeeping that the long-running loops would otherwise start only after the run has usually exited.
+  try { if (getSettings().runner.retentionAuto) applyRetention('schedule'); } catch (e: any) { events.log('error', 'storage', `Retention failed: ${e.message}`); }
+  import('./autonomy').then(a => a.healthWatch()).catch(e => events.log('error', 'health', `Health watch failed: ${e.message}`));
   const finish = (why: string) => {
     events.log('info', 'runner', `Cloud run finished: ${why}`);
     if (process.env.LV_STATE_OUT) backup(process.env.LV_STATE_OUT);
