@@ -1,0 +1,14 @@
+#cloud-config
+# Oracle Cloud "Always Free" Ampere A1 VM (Ubuntu 24.04, Arm64) — paste into "Initialization script" when creating the instance.
+# Installs Docker + Compose, opens HTTP/HTTPS in the OS firewall (Oracle images block them by default), creates the app folder.
+package_update: true
+packages: [docker.io, docker-compose-v2, iptables-persistent, unattended-upgrades]
+runcmd:
+  - systemctl enable --now docker
+  - usermod -aG docker ubuntu
+  - iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
+  - iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
+  - netfilter-persistent save
+  - mkdir -p /opt/luxury-vault && chown ubuntu:ubuntu /opt/luxury-vault
+  # Keep the OS patched automatically (security updates only).
+  - dpkg-reconfigure -f noninteractive unattended-upgrades

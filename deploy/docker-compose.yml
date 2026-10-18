@@ -1,11 +1,11 @@
-# Single small VPS: Caddy (HTTPS) → web; scheduler and worker as separate processes on one durable volume.
+# Oracle Cloud Always Free Arm VM (2 OCPU / 12 GB, $0) or any small VPS: Caddy (HTTPS) → web; scheduler and worker as separate processes on one durable volume.
 # Usage on the server:  cp .env.example .env  (fill in)  →  docker compose up -d --build
 services:
   web:
     build: { context: .., dockerfile: deploy/Dockerfile }
     image: luxury-vault:latest
     env_file: .env
-    environment: { LV_ROLE: web, LV_TRUST_PROXY: "1" }
+    environment: { LV_ROLE: web, LV_TRUST_PROXY: "1", LV_CLOUD_DEFAULTS: "1" }
     volumes: [lvdata:/data]
     restart: unless-stopped
     expose: ["8080"]
@@ -24,11 +24,12 @@ services:
     restart: unless-stopped
     depends_on: [web]
     # Rendering is CPU-bound; cap it so the web UI stays responsive.
-    cpus: "3.0"
-    mem_limit: 6g
+    cpus: "1.6"
+    mem_limit: 8g
   caddy:
     image: caddy:2
     ports: ["80:80", "443:443"]
+    env_file: .env
     volumes: [./Caddyfile:/etc/caddy/Caddyfile:ro, caddydata:/data]
     restart: unless-stopped
     depends_on: [web]

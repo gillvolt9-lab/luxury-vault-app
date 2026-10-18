@@ -1,5 +1,5 @@
-# Replace with your domain (an A record pointing at the server). Caddy obtains and renews TLS automatically.
-vault.example.com {
+# LV_DOMAIN comes from deploy/.env (e.g. luxuryvault.duckdns.org). Caddy obtains and renews a free Let's Encrypt certificate.
+{$LV_DOMAIN} {
 	encode gzip
 	header {
 		Strict-Transport-Security "max-age=31536000"

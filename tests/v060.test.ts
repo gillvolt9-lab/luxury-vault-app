@@ -57,7 +57,7 @@ after(() => server.close());
 // ---------------------------------------------------------------- providers
 test('providers: unconfigured/disabled providers are refused; a real test call bypasses the enable switch only for testing', async () => {
   m.updateSettings({ llm: { routes: { script: 'nvidia' } } });
-  await assert.rejects(m.llm('hi', { task: 'script' }), /NVIDIA API Catalog is not enabled|no API key/);
+  await assert.rejects(m.llm('hi', { task: 'script' }), /No eligible AI provider for script — nvidia: Not enabled/);
   const t = await m.testProvider('openai');
   assert.equal(t.status, 'connected'); assert.equal(t.reply, 'OK'); assert.ok(t.models.includes('gpt-4o-mini'));
   const n = await m.testProvider('nvidia');
@@ -92,7 +92,9 @@ test('providers: 401 is not retried and the key is redacted; 429 retries then fa
     const txt = await m.llm('x', { task: 'package', storyId: 'fb' });
     assert.equal(txt, 'OK-local', 'fell back to the next enabled provider (local Ollama comes first: free and private)');
     const rows = m.docs.list('spend', 'fb');
-    assert.equal(rows.filter((r: any) => r.provider === 'openai' && !r.ok).length, 2, 'one retry on 429 before falling back');
+    assert.equal(rows.filter((r: any) => r.provider === 'openai' && !r.ok).length, 1, '429 puts the provider in cooldown instead of hammering it');
+    assert.ok(m.kv.get('provider_cooldown_openai', null), 'cooldown recorded');
+    m.kv.set('provider_cooldown_openai', null);
     assert.ok(rows.find((r: any) => r.ok && r.fallback && r.provider === 'ollama'), 'success is marked as a fallback');
   } finally {
     aiMode = {};

@@ -870,6 +870,18 @@ app.use((req, res) => { if (req.path.startsWith('/api/')) return res.status(404)
 const server = app.listen(PORT, HOST, () => {
   console.log(`LV_READY http://${HOST}:${PORT}`);
   events.log('info', 'ops', `Service started on ${HOST}:${PORT}`);
+  // First boot of a cloud deployment: route AI to the free cloud providers whose keys are present (no Ollama there).
+  // Applied once; publishing settings are never touched (dry run / private / cap stay as configured).
+  if (process.env.LV_CLOUD_DEFAULTS === '1' && !kv.get('cloud_defaults_applied', null as any)) {
+    const has = (k: any) => !!getSecret(k);
+    const llmPatch: any = {}, en: any = {};
+    if (has('GEMINI_API_KEY')) { en.gemini = true; llmPatch.provider = 'gemini'; llmPatch.providers = { gemini: { billing: 'free' } }; }
+    if (has('GROQ_API_KEY')) { en.groq = true; llmPatch.provider ??= 'groq'; llmPatch.providers = { ...(llmPatch.providers || {}), groq: { billing: 'free' } }; }
+    if (Object.keys(en).length) { llmPatch.enabled = en; if (en.gemini && en.groq) llmPatch.routing = Object.fromEntries(['research', 'script', 'package', 'analysis'].map(t => [t, { primary: 'gemini', fallbacks: ['groq'] }])); }
+    updateSettings({ llm: llmPatch, cloud: { mode: 'cloud' }, ...(has('GEMINI_API_KEY') ? { qc: { visionProvider: 'gemini' } } : {}), notifications: { native: false } } as any);
+    kv.set('cloud_defaults_applied', { at: new Date().toISOString(), providers: Object.keys(en) });
+    events.log('info', 'settings', `Cloud defaults applied: AI → ${Object.keys(en).join(' + ') || 'none (add GEMINI_API_KEY or GROQ_API_KEY)'}; publishing untouched`);
+  }
   if (process.env.LV_NO_LOOPS !== '1') startLoops();
 });
 server.on('error', (e: any) => { console.error(`LV_FATAL ${e.message}`); process.exit(1); });
