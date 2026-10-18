@@ -642,7 +642,9 @@ export async function qc(story: Doc, report: Report) {
       add('Visual', 'Visual quality (AI)', issues.length > v.frames.length / 2 ? 'warn' : 'pass', issues.length ? issues.map((f: any) => `${f.t}s: ${f.quality_issues.join(', ')}`).join('; ') : 'No visual defects reported', undefined, 6);
     }
   } else add('Subject', 'Visual subject check (AI)', 'skipped', 'Multimodal review disabled in settings');
-  const a = sc?.analysis;
+  // Re-analyse the narration at QC time against the claims as reviewed *now* and the current brand rules — the analysis
+  // stored with the script predates any research review, so it can't decide what is verified today. Same rules, fresh evidence.
+  const a = sc ? analyzeScript(sc, { bannedPhrases: getSettings().brand.bannedPhrases, verifiedText: verifiedClaims(story).join(' ') }) : null;
   // Viewer-facing metadata gets the same evidence rule as the narration (URLs and credits excluded).
   const vNums = new Set(numbersIn(verifiedClaims(story).join(' ')));
   const pkgText = story.package ? [story.package.title, story.package.thumbText, story.package.description.split('\n').filter((l: string) => !/https?:\/\/|^•/.test(l)).join(' ')].join(' ') : '';
@@ -651,7 +653,7 @@ export async function qc(story: Doc, report: Report) {
   add('Narrative', 'Factual consistency', a?.unsupportedNumbers?.length ? 'fail' : 'pass', a?.unsupportedNumbers?.length ? `Numbers not in verified research: ${a.unsupportedNumbers.join(', ')}` : 'All figures trace to verified claims', undefined, 15);
   add('Narrative', 'Pending research review', (story.research?.claims || []).some((c: any) => c.review === 'pending') ? 'warn' : 'pass', `${(story.research?.claims || []).filter((c: any) => c.review === 'pending').length} claim(s) awaiting review`);
   add('Narrative', 'Repetition', a?.repetitions?.length ? 'warn' : 'pass', a?.repetitions?.length ? a.repetitions.map((x: any) => `"${x.phrase}"×${x.count}`).join(', ') : 'No repeated phrases');
-  add('Brand', 'Brand voice', a?.banned?.length ? 'fail' : a?.fillers?.length > 2 ? 'warn' : 'pass', a?.banned?.length ? `Banned: ${a.banned.join(', ')}` : `${a?.fillers?.length || 0} filler word type(s)`);
+  add('Brand', 'Brand voice', a?.banned?.length ? 'fail' : (a?.fillers?.length ?? 0) > 2 ? 'warn' : 'pass', a?.banned?.length ? `Banned: ${a.banned.join(', ')}` : `${a?.fillers?.length || 0} filler word type(s)`);
   // Rights are checked on what was actually rendered (every shot, including comparison second halves).
   const renderedIds = new Set(r.scenes.flatMap((x: any) => [x.candidateId, x.secondaryId]).filter(Boolean));
   const rights = (story.footage?.candidates || []).filter((c: any) => renderedIds.has(c.id) || (!r.scenes[0]?.shot && Object.values(story.footage.selection).includes(c.id)));
