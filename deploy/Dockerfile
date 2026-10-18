@@ -15,7 +15,7 @@ RUN python3 -m venv /opt/kokoro/venv \
  && /opt/kokoro/venv/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch \
  && /opt/kokoro/venv/bin/pip install --no-cache-dir "kokoro==0.9.4" soundfile pillow \
  && /opt/kokoro/venv/bin/pip install --no-cache-dir https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl \
- && HF_HOME=/opt/kokoro/hf /opt/kokoro/venv/bin/python -c "from kokoro import KPipeline; KPipeline(lang_code='a', repo_id='hexgrad/Kokoro-82M')"
+ && HF_HOME=/opt/kokoro/hf /opt/kokoro/venv/bin/python -c "from kokoro import KPipeline; p=KPipeline(lang_code='a', repo_id='hexgrad/Kokoro-82M'); list(p('Test.', voice='am_adam'))"
 # Open-licence (OFL) stand-ins for the macOS caption fonts (Didot → Playfair Display, Avenir Next → Montserrat).
 RUN mkdir -p /usr/share/fonts/luxury-vault \
  && curl -fsSL -o /usr/share/fonts/luxury-vault/PlayfairDisplay.ttf "https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf" \

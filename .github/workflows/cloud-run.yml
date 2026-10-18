@@ -44,7 +44,7 @@ jobs:
         if: steps.owner.outputs.go == 'yes'
         id: kcache
         uses: actions/cache@v4
-        with: { path: ~/kokoro, key: kokoro-0.9.4-cpu-v1 }
+        with: { path: ~/kokoro, key: kokoro-0.9.4-cpu-am_adam-v2 }
 
       - name: Install (system packages, Kokoro on CPU, OFL fonts, server bundle)
         if: steps.owner.outputs.go == 'yes'
@@ -54,7 +54,7 @@ jobs:
             python3 -m venv ~/kokoro/venv
             ~/kokoro/venv/bin/pip install -q --index-url https://download.pytorch.org/whl/cpu torch
             ~/kokoro/venv/bin/pip install -q "kokoro==0.9.4" soundfile pillow https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
-            HF_HOME=~/kokoro/hf ~/kokoro/venv/bin/python -c "from kokoro import KPipeline; KPipeline(lang_code='a', repo_id='hexgrad/Kokoro-82M')"
+            HF_HOME=~/kokoro/hf ~/kokoro/venv/bin/python -c "from kokoro import KPipeline; p=KPipeline(lang_code='a', repo_id='hexgrad/Kokoro-82M'); list(p('Test.', voice='am_adam'))"  # model + am_adam voice, for offline runs
             mkdir -p ~/kokoro/fonts
             curl -fsSL -o ~/kokoro/fonts/PlayfairDisplay.ttf "https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf"
             curl -fsSL -o ~/kokoro/fonts/Montserrat.ttf "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat%5Bwght%5D.ttf"
