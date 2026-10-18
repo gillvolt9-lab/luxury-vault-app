@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync, existsSync, statSync } 
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { kv, events, backup, scheduleRestore, DATA_DIR, MEDIA_DIR } from './db';
+import { kv, events, backup, scheduleRestore, docs, jobs, DATA_DIR, MEDIA_DIR } from './db';
 import { storageConfig, putObject, getObject, headObject, listObjects, S3Config } from './objstore';
 import { LOCAL_WORKER } from './runner';
 
@@ -40,20 +40,28 @@ export async function handOff(to: 'cloud' | 'mac', opts: { acceptance?: boolean 
   const dir = path.join(DATA_DIR, 'backups'); mkdirSync(dir, { recursive: true });
   if (to === 'cloud') {
     const rec = { owner: 'cloud', at: new Date().toISOString(), by: LOCAL_WORKER };
+    const prev = kv.get('vault_owner', null as any) || { owner: 'mac' }; // read *before* the flip, so a failure can undo it
     // Ownership flips first so this Mac can't claim the acceptance job that is queued for the cloud.
     kv.set('vault_owner', rec);
-    const prev = kv.get('vault_owner', null as any);
-    let run = null;
-    try { run = opts.acceptance ? (await import('./acceptance')).startAcceptance() : null; } catch (e) { kv.set('vault_owner', prev || { owner: 'mac' }); throw e; }
-    const file = path.join(dir, `handoff-${Date.now()}.db`);
-    backup(file);
-    const { stories } = verifyVault(file);
-    const data = readFileSync(file);
-    await putObject(cfg, STATE_KEY, data, 'application/vnd.sqlite3', { sha256: createHash('sha256').update(data).digest('hex') });
-    rmSync(file, { force: true });
-    await putObject(cfg, OWNER_KEY, Buffer.from(JSON.stringify(rec)), 'application/json');
-    events.log('info', 'cloud', `Vault handed to the cloud (${stories} stories, ${data.length} bytes). This Mac stops scheduling and claiming jobs.`);
-    return { owner: 'cloud', stories, bytes: data.length, acceptance: run };
+    let run: any = null;
+    try {
+      run = opts.acceptance ? (await import('./acceptance')).startAcceptance() : null;
+      const file = path.join(dir, `handoff-${Date.now()}.db`);
+      backup(file);
+      const { stories } = verifyVault(file);
+      const data = readFileSync(file);
+      await putObject(cfg, STATE_KEY, data, 'application/vnd.sqlite3', { sha256: createHash('sha256').update(data).digest('hex') });
+      rmSync(file, { force: true });
+      await putObject(cfg, OWNER_KEY, Buffer.from(JSON.stringify(rec)), 'application/json');
+      events.log('info', 'cloud', `Vault handed to the cloud (${stories} stories, ${data.length} bytes). This Mac stops scheduling and claiming jobs.`);
+      return { owner: 'cloud', stories, bytes: data.length, acceptance: run };
+    } catch (e: any) {
+      // Not handed off: the Mac keeps the vault, and an acceptance story created for the cloud is closed (not run here).
+      if (run) { for (const j of jobs.list({ storyId: run.id })) jobs.cancel(j.id); docs.put('story', { id: run.id, acceptance: { ...run.acceptance, finishedAt: new Date().toISOString(), verdict: 'FAILED', note: `Hand-off failed: ${e.message}` } }); }
+      kv.set('vault_owner', prev);
+      events.log('error', 'cloud', `Hand-off to the cloud failed — this Mac keeps the vault: ${e.message}`);
+      throw e;
+    }
   }
   const st = await handoffStatus();
   if (st.running) throw Object.assign(new Error(`A cloud run started at ${st.running.startedAt} is still working — take back after it finishes`), { status: 409 });

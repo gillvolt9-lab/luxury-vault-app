@@ -234,3 +234,20 @@ test('take-back brings cloud media home without overwriting local files', async 
   assert.equal(require('node:fs').readFileSync(path.join(local, 'render-v1-shorts.mp4'), 'utf8'), 'cloud video');
   assert.equal(require('node:fs').readFileSync(path.join(local, 'thumb.jpg'), 'utf8'), 'local edited thumb', 'local file kept');
 });
+
+test('a failed hand-off leaves the Mac as owner (rollback reads the previous owner before flipping)', async () => {
+  const h = await import('../src/server/handoff');
+  m.kv.set('vault_owner', { owner: 'mac', at: 'before' });
+  const live = m.docs.put('story', { id: 'liveacc', title: 'x', acceptance: { startedAt: new Date().toISOString(), role: 'all' } });
+  await assert.rejects(h.handOff('cloud', { acceptance: true }), /already in progress/);
+  assert.equal(m.kv.get('vault_owner', null).owner, 'mac'); assert.equal(m.handedOff(), false);
+  m.docs.put('story', { id: live.id, acceptance: { ...live.acceptance, finishedAt: new Date().toISOString() } });
+  // An upload failure after the acceptance story exists: owner restored, the story's jobs cancelled (not run on the Mac).
+  const saved = m.getSettings().cloud.storage.endpoint;
+  m.updateSettings({ cloud: { storage: { endpoint: 'http://127.0.0.1:9' } } });
+  await assert.rejects(h.handOff('cloud', { acceptance: true }));
+  m.updateSettings({ cloud: { storage: { endpoint: saved } } });
+  assert.equal(m.kv.get('vault_owner', null).owner, 'mac');
+  const failed = m.docs.list('story').find((s: any) => s.acceptance?.verdict === 'FAILED');
+  assert.ok(failed && m.jobs.list({ storyId: failed.id }).every((j: any) => j.status === 'cancelled'));
+});
