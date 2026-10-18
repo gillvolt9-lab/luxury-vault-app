@@ -63,6 +63,16 @@ jobs:
           printf '#!/bin/sh\nexec %s/kokoro/venv/bin/python %s/scripts/textcards.py "$@"\n' "$HOME" "$PWD" > textcards && chmod +x textcards
           npm ci --ignore-scripts --no-audit --no-fund && npm run build:server
 
+      # Media persists between runs in GitHub's free Actions cache, so B2 only serves files this runner doesn't already
+      # have (B2 daily download caps: re-downloading all media every run would exhaust them). The bucket stays the truth.
+      - name: Restore media cache
+        if: steps.owner.outputs.go == 'yes'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/../lv-data/media
+          key: lv-media-${{ inputs.prefix || 'vault' }}-${{ github.run_id }}
+          restore-keys: lv-media-${{ inputs.prefix || 'vault' }}-
+
       - name: Mark run active, fetch state + media
         if: steps.owner.outputs.go == 'yes'
         run: |
@@ -70,7 +80,12 @@ jobs:
           mkdir -p "$DATA/media" "$DATA/backups"
           $S3 cp "$BUCKET/state/vault.db" "$DATA/vault.db"
           python3 -c "import sqlite3,sys;r=sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0];assert r=='ok',r" "$DATA/vault.db"
-          $S3 sync "$BUCKET/media/" "$DATA/media/"
+          # Download only what differs (missing or different size); --delete mirrors the bucket into the local copy only.
+          before=$(du -sk "$DATA/media" | cut -f1)
+          aws s3 --endpoint-url "${{ vars.S3_ENDPOINT }}" sync "$BUCKET/media/" "$DATA/media/" --size-only --delete --no-progress > sync.log   # fails the run on error
+          n=$(grep -c '^download:' sync.log || true)
+          echo "B2 media download: $n file(s); local media $(du -sh "$DATA/media" | cut -f1) (was $((before/1024)) MB from cache)"
+          echo "B2 state download: $(stat -c %s "$DATA/vault.db") bytes"
 
       - name: Work the queue (exits when idle or after 40 min)
         if: steps.owner.outputs.go == 'yes'
@@ -114,6 +129,13 @@ jobs:
           $S3 cp ../state-out.db "$BUCKET/state/vault.db"
           $S3 cp ../state-out.db "$BUCKET/backups/vault-$(date -u +%Y-%m-%dT%H-%M-%SZ).db"
           aws s3 --endpoint-url "${{ vars.S3_ENDPOINT }}" ls "$BUCKET/backups/" | awk '{print $4}' | grep '^vault-' | sort -r | tail -n +15 | xargs -r -I{} $S3 rm "$BUCKET/backups/{}"   # keep 14
+
+      - name: Save media cache
+        if: steps.owner.outputs.go == 'yes' && success()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/../lv-data/media
+          key: lv-media-${{ inputs.prefix || 'vault' }}-${{ github.run_id }}
 
       - name: Clear run marker
         if: always() && steps.owner.outputs.go == 'yes'
