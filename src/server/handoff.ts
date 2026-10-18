@@ -1,12 +1,12 @@
 // Mac ⇄ cloud handoff. Exactly one side owns the vault at a time: the Mac hands a verified snapshot to object storage
 // and stops scheduling; scheduled cloud runs (GitHub Actions) then work on it; "take back" downloads the cloud's latest
 // state, checks it, and restores it on next launch. The bucket layout is shared with .github/workflows/cloud-run.yml.
-import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, rmSync, mkdirSync, existsSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { kv, events, backup, scheduleRestore, DATA_DIR } from './db';
-import { storageConfig, putObject, getObject, headObject, S3Config } from './objstore';
+import { kv, events, backup, scheduleRestore, DATA_DIR, MEDIA_DIR } from './db';
+import { storageConfig, putObject, getObject, headObject, listObjects, S3Config } from './objstore';
 import { LOCAL_WORKER } from './runner';
 
 export const STATE_KEY = 'state/vault.db', OWNER_KEY = 'state/owner.json', RUNNING_KEY = 'state/running.json';
@@ -61,6 +61,7 @@ export async function handOff(to: 'cloud' | 'mac', opts: { acceptance?: boolean 
   const file = path.join(dir, `cloud-state-${Date.now()}.db`);
   writeFileSync(file, await getObject(cfg, STATE_KEY));
   const { stories } = verifyVault(file);
+  const media = await pullMedia(cfg);
   const rec = { owner: 'mac', at: new Date().toISOString(), by: LOCAL_WORKER };
   await putObject(cfg, OWNER_KEY, Buffer.from(JSON.stringify(rec)), 'application/json');
   // The cloud copy still says 'cloud' (it was snapshotted after the flip): record the Mac as owner inside it before restoring.
@@ -69,5 +70,21 @@ export async function handOff(to: 'cloud' | 'mac', opts: { acceptance?: boolean 
   scheduleRestore(file);
   kv.set('vault_owner', rec);
   events.log('info', 'cloud', `Vault taken back from the cloud (${stories} stories); applied on next launch. Cloud runs now skip.`);
-  return { owner: 'mac', stories, note: 'Quit and reopen Luxury Vault to load the cloud state. Your previous database is kept as a pre-restore backup.' };
+  return { owner: 'mac', stories, media, note: 'Quit and reopen Luxury Vault to load the cloud state. Your previous database is kept as a pre-restore backup.' };
+}
+
+/** Bring the cloud's media home: downloads files missing here; never overwrites a local file (a differing one is reported). */
+export async function pullMedia(cfg: S3Config) {
+  let downloaded = 0, bytes = 0; const conflicts: string[] = [];
+  for (const o of await listObjects(cfg, 'media/')) {
+    const rel = o.key.slice('media/'.length);
+    const dest = path.resolve(MEDIA_DIR, rel);
+    if (!rel || !dest.startsWith(MEDIA_DIR + path.sep)) continue; // never write outside the media folder
+    if (existsSync(dest)) { if (statSync(dest).size !== o.size) conflicts.push(rel); continue; }
+    mkdirSync(path.dirname(dest), { recursive: true });
+    const data = await getObject(cfg, o.key);
+    if (data.length !== o.size) throw new Error(`Incomplete download of ${rel} (${data.length}/${o.size} bytes)`);
+    writeFileSync(dest, data); downloaded++; bytes += data.length;
+  }
+  return { downloaded, bytes, conflicts };
 }

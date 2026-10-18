@@ -221,3 +221,16 @@ test('storage settings: bucket NAME (B2 mixed case) accepted, endpoint with a pa
   assert.match(r.headers.authorization, /\/us-east-005\/s3\/aws4_request/);
   m.updateSettings({ cloud: { storage: saved } });
 });
+
+test('take-back brings cloud media home without overwriting local files', async () => {
+  const h = await import('../src/server/handoff');
+  const cfg = m.storageConfig();
+  objects.set('media/stories/tb/render-v1-shorts.mp4', Buffer.from('cloud video'));
+  objects.set('media/stories/tb/thumb.jpg', Buffer.from('cloud thumb'));
+  objects.set('media/../escape.txt', Buffer.from('x'));
+  const local = path.join(m.MEDIA_DIR, 'stories', 'tb'); mkdirSync(local, { recursive: true }); writeFileSync(path.join(local, 'thumb.jpg'), 'local edited thumb');
+  const r = await h.pullMedia(cfg);
+  assert.equal(r.downloaded, 1); assert.deepEqual(r.conflicts, ['stories/tb/thumb.jpg']);
+  assert.equal(require('node:fs').readFileSync(path.join(local, 'render-v1-shorts.mp4'), 'utf8'), 'cloud video');
+  assert.equal(require('node:fs').readFileSync(path.join(local, 'thumb.jpg'), 'utf8'), 'local edited thumb', 'local file kept');
+});
