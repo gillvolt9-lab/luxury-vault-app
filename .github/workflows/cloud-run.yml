@@ -8,8 +8,13 @@ on:
     - cron: '17 */3 * * *'   # every 3 h (8 runs/day ≈ 8–16 idle minutes/day); GitHub may delay scheduled runs
   workflow_dispatch:
     inputs:
-      prefix:
-        description: 'Bucket folder for an isolated test (e.g. selftest). Empty = the real vault.'
+      target:
+        description: 'selftest = isolated test folder (default). production = the real vault (only after a hand-off).'
+        type: choice
+        options: [selftest, production]
+        default: selftest
+      approve:
+        description: 'Production only: approval codes from the daily review email, e.g. 3f2a91bc@1 7d0e44aa@2 (each video separately).'
         required: false
         default: ''
 concurrency: { group: luxury-vault-vault, cancel-in-progress: false }   # never two runs on the same state
@@ -20,7 +25,9 @@ env:
   AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
   AWS_DEFAULT_REGION: ${{ vars.S3_REGION || 'auto' }}
   S3: aws s3 --endpoint-url ${{ vars.S3_ENDPOINT }} --only-show-errors
-  BUCKET: s3://${{ vars.S3_BUCKET }}${{ inputs.prefix && format('/{0}', inputs.prefix) || '' }}
+  # Scheduled runs work the real vault; a manual run does only if 'production' is chosen explicitly.
+  LANE: ${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'vault' || 'selftest' }}
+  BUCKET: s3://${{ vars.S3_BUCKET }}${{ (github.event_name != 'schedule' && inputs.target != 'production') && '/selftest' || '' }}   # (an empty string is falsy in expressions, so test for the non-empty case)
   DATA: /home/runner/lv-data
 
 jobs:
@@ -31,6 +38,8 @@ jobs:
       - name: Is the vault handed to the cloud?
         id: owner
         run: |
+          echo "Lane: $LANE  Bucket: $BUCKET"
+          case "$LANE:$BUCKET" in selftest:*/selftest|vault:s3://${{ vars.S3_BUCKET }}) ;; *) echo "::error::lane/bucket mismatch — refusing to run"; exit 1;; esac
           if [ "${{ github.event_name }}" = schedule ] && [ "${{ vars.LV_SCHEDULE }}" != on ]; then echo "Schedule is off (repository variable LV_SCHEDULE != on) — skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
           if ! $S3 cp "$BUCKET/state/owner.json" owner.json 2>/dev/null; then echo "No handoff yet — skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
           owner=$(python3 -c "import json;print(json.load(open('owner.json'))['owner'])")
@@ -70,8 +79,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: /home/runner/lv-data/media
-          key: lv-media-${{ inputs.prefix || 'vault' }}-${{ github.run_id }}
-          restore-keys: lv-media-${{ inputs.prefix || 'vault' }}-
+          key: lv-media-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'vault' || 'selftest' }}-${{ github.run_id }}
+          restore-keys: lv-media-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'vault' || 'selftest' }}-
 
       - name: Mark run active, fetch state + media
         if: steps.owner.outputs.go == 'yes'
@@ -84,7 +93,8 @@ jobs:
           before=$(du -sk "$DATA/media" | cut -f1)
           aws s3 --endpoint-url "${{ vars.S3_ENDPOINT }}" sync "$BUCKET/media/" "$DATA/media/" --size-only --delete --no-progress > sync.log   # fails the run on error
           n=$(grep -c '^download:' sync.log || true)
-          echo "B2 media download: $n file(s); local media $(du -sh "$DATA/media" | cut -f1) (was $((before/1024)) MB from cache)"
+          after=$(du -sk "$DATA/media" | cut -f1)
+          echo "B2 media download: $n file(s), ~$(( (after-before) )) KB; local media $(du -sh "$DATA/media" | cut -f1) (was $((before/1024)) MB from cache); lane $LANE"
           echo "B2 state download: $(stat -c %s "$DATA/vault.db") bytes"
 
       - name: Work the queue (exits when idle or after 40 min)
@@ -96,6 +106,10 @@ jobs:
           LV_STATE_OUT: ${{ github.workspace }}/../state-out.db
           LV_ROLE: all
           LV_WORKER_ID: cloud-gha
+          # Approvals come only from a manual production run (GitHub sign-in = the reviewer); passed as data, validated server-side.
+          LV_APPROVALS: ${{ (github.event_name == 'workflow_dispatch' && inputs.target == 'production') && inputs.approve || '' }}
+          LV_APPROVED_BY: ${{ github.actor }}
+          LV_APPROVAL_RUN: ${{ github.run_id }}
           LV_HOST: 127.0.0.1
           LV_PORT: '8080'
           LV_DATA_DIR: /home/runner/lv-data
@@ -135,7 +149,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /home/runner/lv-data/media
-          key: lv-media-${{ inputs.prefix || 'vault' }}-${{ github.run_id }}
+          key: lv-media-${{ (github.event_name == 'schedule' || inputs.target == 'production') && 'vault' || 'selftest' }}-${{ github.run_id }}
 
       - name: Clear run marker
         if: always() && steps.owner.outputs.go == 'yes'

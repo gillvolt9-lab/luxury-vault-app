@@ -8,6 +8,7 @@ import { getSettings, updateSettings } from './settings';
 import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript } from './pipeline';
 import { notifyEvent, deliverQueued } from './notify';
 import { applyRetention } from './retention';
+import { approvalIsCurrent, applyRemoteApprovals, dailyDigest } from './review';
 import { youtubeStatus, startUpload, finishUpload, setThumbnail, videos } from './youtube';
 import { statSync } from 'node:fs';
 
@@ -90,10 +91,10 @@ export function afterStage(storyId: string, stage: Stage) {
     if (rep && !rep.verdict.startsWith('PASS')) { blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`); return; }
     // QC is the final production gate: only now can a story become reviewable or auto-approved.
     const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore;
-    docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString() } } : {}) });
+    docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString(), renderVersion: story.renders?.[0]?.version } } : {}) });
     const held = rep?.checks?.filter((c: any) => c.status === 'warn').map((c: any) => c.label) || [];
     events.log('info', 'runner', auto ? 'Auto-approved after QC PASS' : s.approval === 'auto_on_pass' && held.length ? `Held for human review (auto-approval needs a clean PASS): ${held.join(', ')}` : 'Awaiting human approval', storyId);
-    if (!auto) notify(story.title, 'Ready for your approval', 'onApproval');
+    // Review notifications go out once a day as a digest (review.ts); nothing is emailed per video.
   }
 }
 
@@ -154,6 +155,7 @@ export async function tick() {
     if (Date.parse(st.slot) - now.getTime() > 6 * 36e5) continue;
     // QC gate re-checked at publish time: an approval never outlives a failed/stale report.
     if (!st.qc?.[0]?.verdict?.startsWith('PASS') || st.qc[0].renderVersion !== st.renders?.[0]?.version) { blockStory(st, 'Publication refused: no passing QC report for the current render', 'publish'); continue; }
+    if (!approvalIsCurrent(st)) { docs.put('story', { id: st.id, status: 'awaiting_approval', approval: null }); events.log('warn', 'review', `Approval was for render v${st.approval?.renderVersion ?? '?'}, current is v${st.renders?.[0]?.version} — back to review`, st.id); continue; }
     if (live && !yt.connected) { blockStory(st, 'YouTube is not connected — cannot publish', 'publish'); continue; }
     if (live && yt.needsReauth) { blockStory(st, `YouTube authorization expired — reconnect the channel (${yt.reauthReason})`, 'publish'); continue; }
     jobs.enqueue(st.id, 'publish', { maxAttempts: Math.min(3, s.maxAttempts), target: 'local' }); // publish retries are always capped
@@ -166,7 +168,7 @@ async function publish(story: Doc, report: (p: number, d?: string) => void) {
   if (story.publication?.videoId || story.publication?.status === 'dry_run') return; // idempotent: never upload twice
   const r = story.renders?.[0], pk = story.package;
   if (!r || !pk) throw new JobError('Nothing to publish', 'permanent');
-  if (story.status !== 'approved') throw new JobError('Story is not approved', 'permanent');
+  if (story.status !== 'approved' || !approvalIsCurrent(story)) throw new JobError('Story is not approved for its current render', 'permanent');
   if (!story.qc?.[0]?.verdict?.startsWith('PASS') || story.qc[0].renderVersion !== r.version) throw new JobError('No passing QC report for the current render', 'quality');
   const tags = pk.hashtags.filter((h: any) => h.relevant).map((h: any) => h.tag);
   const file = mediaPath(r.file);
@@ -303,6 +305,8 @@ export function startLoops() {
     // Self-check: worker outages, disk and bucket capacity (alerts once per incident, through every configured channel).
     const watch = () => import('./autonomy').then(a => a.healthWatch()).catch(e => events.log('error', 'health', `Health watch failed: ${e.message}`));
     setTimeout(watch, 2 * 60_000); setInterval(watch, 10 * 60_000);
+    const digest = () => { if (!handedOff()) try { dailyDigest(); } catch (e: any) { events.log('error', 'review', `Daily digest failed: ${e.message}`); } };
+    setInterval(digest, 30 * 60_000);
   }
   if (ROLE === 'all') { const queued = deliverQueued(); if (queued) events.log('info', 'notify', `Delivered ${queued} notification(s) queued while the app was closed`); }
   if (has('worker')) {
@@ -337,6 +341,8 @@ export const handedOff = () => !BATCH && kv.get('vault_owner', null as any)?.own
 function batchWatch() {
   const started = Date.now(), budget = Math.max(5, Number(process.env.LV_BATCH_MINUTES) || 40) * 60_000;
   let idleChecks = 0;
+  try { applyRemoteApprovals(); } catch (e: any) { events.log('error', 'review', `Applying approvals failed: ${e.message}`); }
+  try { dailyDigest(); } catch (e: any) { events.log('error', 'review', `Daily digest failed: ${e.message}`); }
   // Housekeeping that the long-running loops would otherwise start only after the run has usually exited.
   try { if (getSettings().runner.retentionAuto) applyRetention('schedule'); } catch (e: any) { events.log('error', 'storage', `Retention failed: ${e.message}`); }
   import('./autonomy').then(a => a.healthWatch()).catch(e => events.log('error', 'health', `Health watch failed: ${e.message}`));

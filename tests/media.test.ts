@@ -139,7 +139,7 @@ test('QC blocks a deliberately defective render (black + silent section) and the
 
 test('dry-run publication never claims a real upload', async () => {
   const s = docs.get('story', storyId)!;
-  docs.put('story', { id: storyId, status: 'approved', slot: new Date(Date.now() + 36e5).toISOString() });
+  docs.put('story', { id: storyId, status: 'approved', approval: { by: 'test', at: new Date().toISOString(), renderVersion: s.renders?.[0]?.version }, slot: new Date(Date.now() + 36e5).toISOString() });
   const j = jobs.enqueue(storyId, 'publish')!;
   const claimed = jobs.claim('test', ['publish'], 'local')!;
   assert.equal(claimed.id, j.id);

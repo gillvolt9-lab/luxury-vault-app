@@ -41,7 +41,7 @@ after(() => server.close());
 function approvedStory() {
   const dir = path.join(DATA, 'media', 'stories', 'pub'); mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'render.mp4'), Buffer.alloc(2048, 1));
-  return mod.docs.put('story', { status: 'approved', title: 'Mock publish', slot: new Date(Date.now() + 2 * 864e5).toISOString(), renders: [{ version: 1, file: '/media/stories/pub/render.mp4' }], qc: [{ verdict: 'PASS', score: 95, renderVersion: 1, checks: [] }], package: { title: 'Mock publish title', description: 'd', hashtags: [{ tag: 'luxury', relevant: true }], thumbnails: [], thumbnail: null } });
+  return mod.docs.put('story', { status: 'approved', title: 'Mock publish', slot: new Date(Date.now() + 2 * 864e5).toISOString(), renders: [{ version: 1, file: '/media/stories/pub/render.mp4' }], qc: [{ verdict: 'PASS', score: 95, renderVersion: 1, checks: [] }], approval: { by: 'test', at: new Date().toISOString(), renderVersion: 1 }, package: { title: 'Mock publish title', description: 'd', hashtags: [{ tag: 'luxury', relevant: true }], thumbnails: [], thumbnail: null } });
 }
 async function publishOnce(id: string) {
   const j = mod.jobs.enqueue(id, 'publish') || mod.jobs.list({ storyId: id }).find((x: any) => x.kind === 'publish');
@@ -106,4 +106,13 @@ test('daily upload cap stops further live uploads without retrying', async () =>
   assert.match(job.error, /Daily upload cap/);
   assert.equal(calls.filter(c => c === 'POST /upload/youtube/v3/videos').length, posts, 'no upload attempted');
   assert.equal(mod.docs.get('story', st.id).status, 'blocked');
+});
+
+test('an approval for an older render is refused at publish time (no publication, nothing sent)', async () => {
+  const st = approvedStory();
+  mod.docs.put('story', { id: st.id, renders: [{ version: 2, file: '/media/stories/pub/render.mp4' }], qc: [{ verdict: 'PASS', score: 95, renderVersion: 2, checks: [] }] }); // approved v1, video is now v2
+  const j = await publishOnce(st.id);
+  assert.notEqual(j.status, 'done');
+  assert.match(String(j.error), /not approved for its current render/);
+  assert.equal(mod.docs.get('story', st.id).publication ?? null, null);
 });

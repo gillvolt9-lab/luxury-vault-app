@@ -39,7 +39,7 @@ function Report({ story, reload }: { story: any; reload: () => void }) {
           <div className="space-y-3">
             <div className="flex items-center justify-between"><span className="text-ink-3 text-[12px]">Status</span><StatusBadge status={story.status} /></div>
             {story.status === 'awaiting_approval' && rep?.verdict.startsWith('PASS') && <>
-              <ActionButton variant="primary" className="w-full" icon={<ThumbsUp className="w-3.5 h-3.5" />} action={() => api(`/api/stories/${story.id}/action`, { body: { action: 'approve' } })} success="Approved — the runner will publish it at its slot" onDone={reload}>Approve for publishing</ActionButton>
+              <ActionButton variant="primary" className="w-full" icon={<ThumbsUp className="w-3.5 h-3.5" />} action={() => api(`/api/stories/${story.id}/action`, { body: { action: 'approve', renderVersion: story.renders?.[0]?.version } })} success={`Approved render v${story.renders?.[0]?.version} — publishing follows your publishing settings (dry run stays dry run)`} onDone={reload}>Approve for publishing</ActionButton>
               <Button className="w-full" icon={<MessageSquare className="w-3.5 h-3.5" />} onClick={() => setChanges(true)}>Request changes</Button>
             </>}
             {story.status === 'approved' && <Notice tone="ok">Approved by {story.approval?.by} {fmt.ago(story.approval?.at)}.</Notice>}

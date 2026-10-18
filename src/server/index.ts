@@ -266,9 +266,8 @@ app.post('/api/stories/:id/action', h(async req => {
     case 'reject': docs.put('story', { id: st.id, status: 'archived', rejected: true, slot: null }); log('Idea rejected'); break;
     case 'archive': if (st.status === 'published') throw new Error('Published videos cannot be archived'); docs.put('story', { id: st.id, status: 'archived', slot: null }); log('Archived'); break;
     case 'approve':
-      if (st.status !== 'awaiting_approval') throw new Error('Story is not awaiting approval');
-      if (!st.qc?.[0]?.verdict?.startsWith('PASS')) throw new Error('Cannot approve without a passing QC report');
-      docs.put('story', { id: st.id, status: 'approved', approval: { by: 'user', at: new Date().toISOString() } }); log('Approved for publication', 'success'); break;
+      // Bound to the render the reviewer saw (body.renderVersion when the UI sends it, else the current one).
+      (await import('./review')).approveStory(st.id, Number(req.body?.renderVersion ?? st.renders?.[0]?.version), 'user'); log('Approved for publication', 'success'); break;
     case 'request_changes': {
       if (!feedback) throw new Error('Describe the changes');
       docs.put('story', { id: st.id, status: 'in_production', scripts: st.scripts.map((s: any) => s.version === st.scriptVersion ? { ...s, feedback } : s) });

@@ -70,3 +70,36 @@ test('free-only (default) blocks paid / unknown-cost providers on every path: ro
   assert.equal(m.billing('openrouter'), 'free', 'an explicit :free model is allowed');
   m.updateSettings({ llm: { enabled: { openrouter: false, gemini: false } } });
 });
+
+test('review: approval is per video and bound to its render version; stale and bulk approvals are refused', async () => {
+  const rv = await import('../src/server/review');
+  const mk = (id: string, v: number) => m.docs.put('story', { id, title: id, status: 'awaiting_approval', renders: [{ version: v, file: `/media/stories/${id}/r.mp4` }], qc: [{ verdict: 'PASS', score: 98, renderVersion: v, checks: [] }] });
+  mk('rv1', 2); mk('rv2', 1);
+  assert.throws(() => rv.approveStory('rv1', 1, 'test'), /current render is v2/, 'approval for an older render is refused');
+  rv.approveStory('rv1', 2, 'test');
+  assert.equal(m.docs.get('story', 'rv1').status, 'approved'); assert.equal(m.docs.get('story', 'rv1').approval.renderVersion, 2);
+  assert.equal(m.docs.get('story', 'rv2').status, 'awaiting_approval', 'approving one video never approves another');
+  // The video changes after approval → the approval no longer counts.
+  m.docs.put('story', { id: 'rv1', renders: [{ version: 3, file: 'x' }] });
+  assert.equal(rv.approvalIsCurrent(m.docs.get('story', 'rv1')), false);
+  // Remote (GitHub) approvals: each entry checked on its own; malformed and stale ones rejected.
+  mk('rv3', 1);
+  const res = rv.applyRemoteApprovals('rv2@1 rv3@9 bogus, rv-missing@1', 'owner', 'GitHub run 1');
+  assert.deepEqual(res.map((r: any) => r.ok), [true, false, false, false]);
+  assert.equal(m.docs.get('story', 'rv2').approval.by, 'github:owner');
+  assert.equal(m.docs.get('story', 'rv3').status, 'awaiting_approval');
+  const unq = m.docs.put('story', { id: 'rvq', title: 'q', status: 'awaiting_approval', renders: [{ version: 1 }], qc: [{ verdict: 'BLOCKED', renderVersion: 1 }] });
+  assert.throws(() => rv.approveStory(unq.id, 1, 'test'), /no passing QC/);
+});
+
+test('review: one consolidated daily digest (from 17:00 local), listing each video with its own approval code', async () => {
+  const rv = await import('../src/server/review');
+  const morning = new Date('2026-10-20T13:00:00Z'), evening = new Date('2026-10-20T22:30:00Z'); // 09:00 / 18:30 New York
+  assert.equal(rv.dailyDigest(morning), null, 'not before 17:00');
+  const d = rv.dailyDigest(evening);
+  assert.ok(d && d.count >= 1);
+  assert.equal(rv.dailyDigest(new Date('2026-10-20T23:30:00Z')), null, 'once per day');
+  const n = m.docs.list('notification').find((x: any) => /Daily review/.test(x.title));
+  assert.match(n.message, /rv3@1/); assert.match(n.message, /Each needs its own approval/);
+  assert.equal(m.docs.list('notification').filter((x: any) => x.message === 'Ready for your approval').length, 0, 'no per-video approval emails');
+});
