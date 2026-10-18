@@ -91,7 +91,8 @@ export function afterStage(storyId: string, stage: Stage) {
     // QC is the final production gate: only now can a story become reviewable or auto-approved.
     const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore;
     docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString() } } : {}) });
-    events.log('info', 'runner', auto ? 'Auto-approved after QC PASS' : 'Awaiting human approval', storyId);
+    const held = rep?.checks?.filter((c: any) => c.status === 'warn').map((c: any) => c.label) || [];
+    events.log('info', 'runner', auto ? 'Auto-approved after QC PASS' : s.approval === 'auto_on_pass' && held.length ? `Held for human review (auto-approval needs a clean PASS): ${held.join(', ')}` : 'Awaiting human approval', storyId);
     if (!auto) notify(story.title, 'Ready for your approval', 'onApproval');
   }
 }
@@ -298,6 +299,9 @@ export function startLoops() {
     // Off-site backups + deliverable archive (only when object storage is configured and enabled).
     const offsite = () => import('./objstore').then(o => o.scheduledOffsite()).catch(e => events.log('error', 'storage', `Off-site backup failed: ${e.message}`));
     setTimeout(offsite, 10 * 60_000); setInterval(offsite, 6 * 3600_000);
+    // Self-check: worker outages, disk and bucket capacity (alerts once per incident, through every configured channel).
+    const watch = () => import('./autonomy').then(a => a.healthWatch()).catch(e => events.log('error', 'health', `Health watch failed: ${e.message}`));
+    setTimeout(watch, 2 * 60_000); setInterval(watch, 10 * 60_000);
   }
   if (ROLE === 'all') { const queued = deliverQueued(); if (queued) events.log('info', 'notify', `Delivered ${queued} notification(s) queued while the app was closed`); }
   if (has('worker')) {

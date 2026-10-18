@@ -22,6 +22,8 @@ import { lifecycle, LIFECYCLE } from './lifecycle';
 import { notifyEvent, sendEmail, NOTIFY_KINDS } from './notify';
 import { retentionPlan, applyRetention, storageUsage } from './retention';
 import { readiness } from './readiness';
+import { autonomyChecklist, setAutonomy } from './autonomy';
+import { startAcceptance, acceptanceRuns } from './acceptance';
 import { youtubeStatus, authUrl, exchangeCode, disconnect, videos, analytics } from './youtube';
 import { applyPronunciations, analyzeScript, tokens, toSrt, toVtt } from './text';
 
@@ -129,6 +131,7 @@ app.get('/api/overview', h(async () => {
     retrying: allJobs.filter(j => j.status === 'queued' && j.attempts > 0 && j.error).slice(0, 5).map(j => ({ id: j.id, kind: j.kind, storyId: j.story_id, attempts: j.attempts, max: j.max_attempts, error: j.error, notBefore: j.not_before })),
     alerts: docs.list('notification').slice(0, 5).map(n => ({ id: n.id, title: n.title, message: n.message, mac: n.mac, email: n.email, at: n.createdAt })),
     cloud: { mode: (s.cloud as any).mode, role: ROLE, workersPaused: (s.cloud as any).workersPaused, externalAiKill: !!(s.llm as any).externalKill },
+    autonomy: { enabled: !!(s as any).autonomy?.enabled, where: ROLE === 'all' ? 'this Mac' : 'cloud server' },
   };
 }));
 let storageCache: any = null;
@@ -388,6 +391,13 @@ app.patch('/api/stories/:id/edit', h(req => {
   events.log('info', 'editor', `${ids.length > 1 ? `${ids.length} shots` : `Shot ${ids[0]}`} edited (${Object.keys(edit).join(', ')}) — render invalidated`, st.id);
   return invalidateFrom(docs.get('story', st.id)!, 'render');
 }));
+// ---- Mac-off acceptance test (run on the deployed server)
+app.post('/api/acceptance', h(req => startAcceptance(req.body?.title)));
+app.get('/api/acceptance', h(() => acceptanceRuns()));
+// ---- Autonomous Mode
+app.get('/api/autonomy', h(() => autonomyChecklist()));
+app.post('/api/autonomy', h(req => { const { enabled, approval } = req.body; if (typeof enabled !== 'boolean') throw new Error('enabled (true/false) required'); if (approval && !['manual', 'auto_on_pass'].includes(approval)) throw new Error('approval must be manual or auto_on_pass'); return setAutonomy(enabled, approval); }));
+app.get('/api/audit', h(req => events.list({ limit: Math.min(500, Number(req.query.limit) || 200) }).filter(e => ['settings', 'autonomy', 'ops', 'publish', 'ai', 'health', 'storage', 'editorial'].includes(e.scope) || /publish|upload|Kill switch|budget/i.test(e.message))));
 // ---- AI providers: real status, real connection tests, model discovery, task routing
 app.get('/api/providers', h(() => {
   const l = getSettings().llm as any;

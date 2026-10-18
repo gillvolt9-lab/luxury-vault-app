@@ -1,4 +1,5 @@
 'use client';
+import { AutonomyCard } from '@/components/Autonomy';
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Play, Pause, Square, RefreshCw, Download, AlertTriangle, Plus, X, CalendarClock } from 'lucide-react';
@@ -45,6 +46,7 @@ export default function RunnerPage() {
         <Button variant="danger" icon={<Square className="w-3.5 h-3.5" />} disabled={state === 'stopped'} onClick={() => setConfirmStop(true)}>Stop</Button>
         <Button variant="ghost" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => control('tick')} title="Run a scheduler tick now">Tick</Button>
       </>}>
+      <div className="mb-4"><AutonomyCard onChange={() => q.reload()} /></div>
       <Modal open={confirmStop} onClose={() => setConfirmStop(false)} title="Stop the runner?" footer={<><Button variant="ghost" onClick={() => setConfirmStop(false)}>Cancel</Button><Button variant="danger" onClick={() => { setConfirmStop(false); control('stop'); }}>Stop and cancel queue</Button></>}>
         <p className="text-ink-2">Stopping cancels every <b>queued</b> job, halts automatic stage advancement, slot filling and publishing. Jobs already running finish their current step. Pause keeps the queue intact.</p>
       </Modal>

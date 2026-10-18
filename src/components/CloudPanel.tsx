@@ -54,6 +54,7 @@ export function CloudPanel({ onChange }: { onChange: () => void }) {
         <div><div className="label mb-1">Workers</div>{d.workers.map((w: any) => <div key={w.id} className="flex items-center gap-2 text-[12px] py-0.5"><Badge tone={w.status === 'offline' ? 'bad' : w.status === 'busy' ? 'info' : 'ok'}>{w.status}</Badge><span className="flex-1 truncate">{w.name || w.id}</span><span className="text-ink-3">{w.location} · {fmt.ago(w.lastSeen)}</span></div>)}{!d.workers.length && <div className="text-[12px] text-ink-3">No workers have reported yet.</div>}</div>
         <div><div className="label mb-1">Queued & running jobs</div>{d.jobs.length ? d.jobs.slice(0, 10).map((j: any) => <div key={j.id} className="flex items-center gap-2 text-[12px] py-0.5"><Badge tone={j.status === 'running' ? 'info' : 'muted'}>{j.status}</Badge><span>{j.kind}</span><span className="text-ink-3 truncate">{j.worker ? `on ${j.worker}` : 'waiting for a worker'}{j.attempts > 1 ? ` · attempt ${j.attempts}` : ''}</span></div>) : <div className="text-[12px] text-ink-3">Queue is empty.</div>}</div>
       </div>
+      <Acceptance role={d.role} />
       {c.mode === 'hybrid' && !d.coordinatorTest?.ok && <div className="mt-3"><Notice tone="warn">Hybrid mode is selected but the coordinator has not passed a connectivity test — this Mac is not doing any cloud work yet.</Notice></div>}
     </Card>
   );
@@ -62,4 +63,24 @@ export function CloudPanel({ onChange }: { onChange: () => void }) {
 function CommitInput({ value, placeholder, onCommit }: { value: string; placeholder?: string; onCommit: (v: string) => void }) {
   const [v, setV] = useState(value || '');
   return <input className="input" value={v} placeholder={placeholder} onChange={e => setV(e.target.value)} onBlur={() => v !== (value || '') && onCommit(v.trim())} onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
+}
+
+const CHECK_LABEL: Record<string, string> = { serverRole: 'Ran on a cloud server', allStagesDone: 'All 7 stages completed', qcPassed: 'QC passed', artifactsOnDisk: 'Video, thumbnail, captions on disk', stored: 'Stored in object storage', scheduled: 'Scheduled into a slot (dry run)', noMacWorkerActivity: 'No Mac worker active during the run' };
+function Acceptance({ role }: { role: string }) {
+  const q = useApi<any[]>('/api/acceptance', 15000);
+  const toast = useToast();
+  const run = q.data?.[0];
+  return (
+    <div className="mt-4 pt-3 border-t border-line">
+      <div className="flex items-center gap-3 mb-2"><div className="label">Mac-off acceptance test</div>
+        <ActionButton size="sm" disabled={run?.verdict === 'RUNNING'} action={() => api('/api/acceptance', { body: {} })} success="Acceptance run started — turn your Mac off and check back from your phone" onDone={q.reload}>Start acceptance run</ActionButton>
+        {role === 'all' && <span className="text-[11px] text-warn">On the desktop this can only report “completed on desktop”; run it on the deployed server to prove Mac-off operation.</span>}</div>
+      {run ? <div className="text-[12px] space-y-1">
+        <div className="flex items-center gap-2"><Badge tone={run.verdict === 'PASS_MAC_OFF' ? 'ok' : run.verdict === 'RUNNING' ? 'info' : run.verdict === 'FAILED' ? 'bad' : 'warn'}>{run.verdict.replace(/_/g, ' ')}</Badge><span className="truncate">{run.title}</span><span className="text-ink-3">started {fmt.ago(run.startedAt)}</span></div>
+        <div className="grid grid-cols-2 gap-x-6">{Object.entries(run.checks).map(([k, v]: any) => <div key={k} className={v ? 'text-ok' : 'text-ink-3'}>{v ? '✓' : '○'} {CHECK_LABEL[k] || k}</div>)}</div>
+        <div className="text-[11px] text-ink-3">Stages: {run.stages.map((st: any) => `${st.stage} ${st.status}${st.worker ? ` (${st.worker})` : ''}`).join(' · ')}</div>
+        {run.macWorkers.length > 0 && <div className="text-[11px] text-warn">Mac activity seen: {run.macWorkers.map((w: any) => w.id).join(', ')}</div>}
+      </div> : <div className="text-[12px] text-ink-3">No acceptance run yet.</div>}
+    </div>
+  );
 }

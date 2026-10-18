@@ -1,4 +1,6 @@
 import { kv, events } from './db';
+// Kept in sync with llm.ts REGISTRY (settings must not import the router).
+export const PROVIDER_IDS = ['ollama', 'gemini', 'groq', 'cerebras', 'openrouter', 'nvidia', 'mistral', 'deepseek', 'together', 'openai', 'anthropic'];
 
 export const DEFAULT_SETTINGS = {
   runner: {
@@ -31,9 +33,13 @@ export const DEFAULT_SETTINGS = {
     evergreenRatio: 0.5,
   },
   // AI routing. External providers are off until the owner saves a key AND enables them (data leaves the Mac).
-  llm: { provider: 'ollama' as 'ollama' | 'openai' | 'gemini' | 'nvidia', model: 'qwen3.5:9b', openaiModel: 'gpt-4o-mini', geminiModel: 'gemini-2.5-flash', nvidiaModel: 'meta/llama-3.3-70b-instruct', ollamaUrl: 'http://127.0.0.1:11434',
+  llm: { provider: 'ollama' as string, model: 'qwen3.5:9b', openaiModel: 'gpt-4o-mini', geminiModel: 'gemini-2.5-flash', nvidiaModel: 'meta/llama-3.3-70b-instruct', ollamaUrl: 'http://127.0.0.1:11434',
     enabled: { openai: false, gemini: false, nvidia: false } as Record<string, boolean>, routes: { research: 'default', script: 'default', package: 'default', analysis: 'default' } as Record<string, string>,
-    fallback: false, timeoutSec: 180, maxRetries: 2, externalKill: false },
+    fallback: false, timeoutSec: 180, maxRetries: 2, externalKill: false,
+    // Per-provider settings (model, billing tier, budget, private-content permission) and per-task routing.
+    providers: {} as Record<string, { model?: string; billing?: 'free' | 'paid' | 'unknown'; budgetUsd?: number; allowPrivate?: boolean }>,
+    routing: {} as Record<string, { primary?: string; fallbacks?: string[]; strategy?: 'preferred' | 'cheapest' }>,
+    allowPaidFallback: false },
   // Kokoro am_adam is the channel voice. macOS `say` is only a labelled, opt-in fallback (QC blocks it by default).
   voice: { provider: 'kokoro' as 'kokoro' | 'macos_say', kokoroVoice: 'am_adam', kokoroSpeed: 1.0, fallback: 'block' as 'block' | 'macos_say', voice: 'Daniel', rate: 175, targetLufs: -14, requireKokoro: true },
   captions: { theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 4, maxChars: 26, burnIn: true, safeBottomPct: 22, safeTopPct: 12, safeRightPct: 14, fontSize: 64, font: 'Avenir Next Demi Bold', textColor: '#F5F5F5', highlightColor: '#E9C46A', highlight: true, panelOpacity: 0.45, minSyncPct: 0.85 },
@@ -46,7 +52,9 @@ export const DEFAULT_SETTINGS = {
   notifications: { native: true, onFailure: true, onPublish: true, onApproval: true, onPause: true, onSystem: true, email: false, emailTo: '', emailFrom: '' },
   // Publication is a dry run until the owner explicitly authorizes live uploads.
   publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null, maxUploadsPerDay: 3 },
-  qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4 },
+  qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4, visionProvider: 'ollama' as string },
+  // Autonomous Mode (runner + discovery + approval policy as one switch; never changes publishing permissions).
+  autonomy: { enabled: false, enabledAt: null as string | null } as Record<string, any>,
   // Cloud operation. mode: local = this Mac only; hybrid = a remote coordinator owns queue/schedule and this Mac
   // contributes local AI work; cloud = this instance is the always-on coordinator. Nothing is provisioned from here.
   cloud: { mode: 'local' as 'local' | 'hybrid' | 'cloud', coordinatorUrl: '', workersPaused: false, maxRendersPerDay: 6, computeUsdPerHour: 0, fixedMonthlyUsd: 0, monthlyComputeBudgetUsd: 20,
@@ -87,16 +95,31 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
     (r as any)[key] = v;
   }
   const l = cur.llm;
-  const P = ['ollama', 'openai', 'gemini', 'nvidia'];
+  const P = PROVIDER_IDS, TASK_IDS = ['research', 'script', 'package', 'analysis'];
   if (!P.includes(l.provider)) throw new Error('Unknown AI provider');
-  for (const [t, v] of Object.entries(l.routes || {})) if (!['research', 'script', 'package', 'analysis'].includes(t) || !['default', ...P].includes(String(v))) throw new Error(`Invalid route for ${t}`);
-  for (const k of Object.keys(l.enabled || {})) if (!['openai', 'gemini', 'nvidia'].includes(k)) throw new Error(`Unknown provider ${k}`);
+  for (const [t, v] of Object.entries(l.routes || {})) if (!TASK_IDS.includes(t) || !['default', ...P].includes(String(v))) throw new Error(`Invalid route for ${t}`);
+  for (const k of Object.keys(l.enabled || {})) if (!P.includes(k) || k === 'ollama') throw new Error(`Unknown provider ${k}`);
+  if (patch.llm?.providers) { const prev = (getSettings().llm as any).providers || {}; l.providers = { ...prev }; for (const [k, v] of Object.entries(patch.llm.providers as Record<string, any>)) l.providers[k] = { ...(prev[k] || {}), ...v }; }
+  for (const [k, v] of Object.entries(l.providers || {}) as [string, any][]) {
+    if (!P.includes(k)) throw new Error(`Unknown provider ${k}`);
+    if (v.billing && !['free', 'paid', 'unknown'].includes(v.billing)) throw new Error('billing must be free, paid or unknown');
+    if (v.budgetUsd != null && (!Number.isFinite(+v.budgetUsd) || +v.budgetUsd < 0 || +v.budgetUsd > 10000)) throw new Error('Provider budget must be 0–10000');
+    if (v.model != null && (typeof v.model !== 'string' || v.model.length > 200)) throw new Error('Invalid model id');
+  }
+  if (patch.llm?.routing) { const prev = (getSettings().llm as any).routing || {}; l.routing = { ...prev }; for (const [k, v] of Object.entries(patch.llm.routing as Record<string, any>)) l.routing[k] = { ...(prev[k] || {}), ...v }; }
+  for (const [t, r] of Object.entries(l.routing || {}) as [string, any][]) {
+    if (!TASK_IDS.includes(t)) throw new Error(`Unknown task ${t}`);
+    if (r.primary && !['auto', ...P].includes(r.primary)) throw new Error(`Unknown provider ${r.primary}`);
+    if (r.fallbacks && (!Array.isArray(r.fallbacks) || r.fallbacks.some((x: string) => !P.includes(x)))) throw new Error('Invalid fallbacks');
+    if (r.strategy && !['preferred', 'cheapest'].includes(r.strategy)) throw new Error('strategy must be preferred or cheapest');
+  }
   for (const [k, lo, hi] of [['timeoutSec', 10, 900], ['maxRetries', 0, 5]] as const) { const v = Number(l[k]); if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); l[k] = v; }
   if (patch.llm?.routes) l.routes = { ...DEFAULT_SETTINGS.llm.routes, ...(getSettings().llm as any).routes, ...patch.llm.routes };
   if (patch.llm?.enabled) l.enabled = { ...(getSettings().llm as any).enabled, ...patch.llm.enabled };
   if (!['next_free_slot', 'unschedule'].includes(r.missedSlotPolicy)) throw new Error('Invalid missed-slot policy');
   if (!['pause', 'continue'].includes(r.failurePolicy)) throw new Error('Invalid failure policy');
   for (const [k, lo, hi] of [['failureThreshold', 1, 20], ['retentionDays', 7, 365]] as const) { const v = Number((r as any)[k]); if (!Number.isInteger(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); (r as any)[k] = v; }
+  if (!['ollama', 'gemini', 'openai', 'anthropic'].includes(cur.qc.visionProvider)) throw new Error('Vision provider must be ollama, gemini, openai or anthropic');
   const cl = cur.cloud;
   if (!['local', 'hybrid', 'cloud'].includes(cl.mode)) throw new Error('cloud.mode must be local, hybrid or cloud');
   if (cl.coordinatorUrl && !/^https:\/\/[^\s/]+(\/[^\s]*)?$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/[^\s]*)?$/.test(cl.coordinatorUrl)) throw new Error('Coordinator URL must be https:// (or http://localhost for testing)');
@@ -128,6 +151,6 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   ed.musicLufs = Number(ed.musicLufs);
   if (!Number.isFinite(ed.musicLufs) || ed.musicLufs < -45 || ed.musicLufs > -18) throw new Error('musicLufs must be between -45 and -18');
   kv.set('settings', cur);
-  events.log('info', 'settings', `Settings updated: ${Object.keys(patch).join(', ')}`, undefined, patch.runner ? { runner: patch.runner } : undefined);
+  events.log('info', 'settings', `Settings updated: ${Object.entries(patch).map(([k, v]) => `${k}.${Object.keys(v || {}).join('/')}`).join(', ')}`, undefined, { patch });
   return getSettings();
 }

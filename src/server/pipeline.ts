@@ -5,7 +5,7 @@ import { mkdirSync, existsSync, readFileSync, writeFileSync, statSync, rmSync } 
 import { createHash } from 'node:crypto';
 import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError } from './db';
 import { getSettings } from './settings';
-import { llmJson, provenance } from './llm';
+import { llmJson, provenance, visionJson, modelFor, Provider } from './llm';
 import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download } from './sources';
 import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit';
 import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
@@ -630,7 +630,7 @@ export async function qc(story: Doc, report: Report) {
   // Multimodal review on real frames (only when a vision model is configured and reachable).
   if (s.qc.multimodal) {
     report(82, 'Reviewing frames with vision model');
-    const v = await visionReview(file, r, story.footage?.entity || story.research?.entity || story.title, s.qc.visionModel, s.qc.frames).catch((e: any) => ({ error: e.message }));
+    const v = await visionReview(file, r, story.footage?.entity || story.research?.entity || story.title, s.qc.visionModel, s.qc.frames, story.id).catch((e: any) => ({ error: e.message }));
     if ('error' in v) add('Subject', 'Visual subject check (AI)', 'skipped', `Not performed: ${v.error}`);
     else {
       const bad = v.frames.filter((f: any) => !f.shows_subject);
@@ -693,6 +693,18 @@ export async function qc(story: Doc, report: Report) {
   const tagLen = (pk?.tags || []).join(',').length;
   const metaOk = pk && pk.title && pk.title.length <= 100 && pk.description && pk.description.length <= 5000 && tagLen <= 500;
   add('Package', 'Metadata', !metaOk ? 'fail' : pk.consistency?.some((c: any) => !c.ok) ? 'warn' : 'pass', pk ? `Title ${pk.title?.length}/100, description ${pk.description?.length}/5000, ${pk.tags?.length || 0} tags (${tagLen}/500 chars), ${pk.hashtags?.filter((h: any) => h.relevant).length || 0} hashtags${pk.consistency?.some((c: any) => !c.ok) ? `; failed: ${pk.consistency.filter((c: any) => !c.ok).map((c: any) => c.check).join(', ')}` : ''}` : 'No publishing package', pk?.consistency, 10);
+  // ---- Policy & originality review (heuristics, labelled as such): any finding holds the video for a human,
+  // because a warning blocks auto-approval. These checks cannot guarantee copyright clearance or policy compliance.
+  const others = docs.list('story').filter(o => o.id !== story.id && !['idea', 'archived'].includes(o.status));
+  const entityNow = String(story.research?.entity || '').toLowerCase();
+  const dupes = others.filter(o => (entityNow && String(o.research?.entity || '').toLowerCase() === entityNow) || jaccard(o.package?.title || o.title, pk?.title || story.title) >= 0.6);
+  add('Review', 'Originality (duplicate topic)', dupes.length ? 'warn' : 'pass', dupes.length ? `Same subject as ${dupes.length} other video(s): ${dupes.slice(0, 3).map(o => `“${o.package?.title || o.title}” (${o.status})`).join('; ')} — make sure the angle is new` : 'No other produced video covers this subject', undefined, 6);
+  const sa = rights.filter((c: any) => /\bsa\b|share-?alike/i.test(c.license || ''));
+  add('Review', 'ShareAlike imagery', sa.length ? 'warn' : 'pass', sa.length ? `${sa.length} CC BY-SA image(s) used: adaptations of these must carry the same licence, which may conflict with YouTube's standard licence — review or replace` : 'No ShareAlike-licensed media', sa.slice(0, 5).map((c: any) => c.title), 6);
+  const SENSITIVE: [string, RegExp][] = [['weapons', /\b(guns?|rifles?|firearms?|ammunition|weapons?)\b/i], ['drugs/alcohol abuse', /\b(cocaine|heroin|narcotics?|overdose)\b/i], ['violence/tragedy', /\b(killed|murder(ed)?|shooting|massacre|suicide|fatal crash)\b/i], ['financial advice', /\b(guaranteed returns?|invest (now|today)|buy this stock|financial advice)\b/i], ['medical claims', /\b(cures?|treats? (cancer|disease)|miracle)\b/i], ['minors', /\b(child(ren)?|kids?|teen(ager)?s?|minors?)\b/i]];
+  const textAll = `${pk?.title || ''} ${sc ? narrationText(sc) : ''}`;
+  const hits = SENSITIVE.filter(([, re]) => re.test(textAll)).map(([k]) => k);
+  add('Review', 'Sensitive-topic screen', hits.length ? 'warn' : 'pass', hits.length ? `Mentions ${hits.join(', ')} — YouTube restricts or demonetizes some of these topics; review before publishing (keyword screen, not a policy guarantee)` : 'No sensitive-topic keywords found (keyword screen, not a policy guarantee)', hits, 6);
   // The package must describe THIS render (a re-render after packaging leaves stale titles/thumbnail).
   add('Package', 'Package matches current render', pk && pk.renderVersion === r.version ? 'pass' : 'fail', pk ? `Package built for render v${pk.renderVersion}, current render v${r.version}` : 'No package', undefined, 10);
   // Attribution licences (CC BY / BY-SA) must be credited in the description for every asset actually rendered.
@@ -806,9 +818,12 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
 }
 
 /** Extract frames at scene midpoints and ask a local vision model whether each shows the subject. */
-async function visionReview(file: string, r: any, entity: string, model: string, n: number) {
+async function visionReview(file: string, r: any, entity: string, model: string, n: number, storyId?: string) {
   const s = getSettings();
-  const tags = await fetch(`${s.llm.ollamaUrl}/api/show`, { method: 'POST', body: JSON.stringify({ model }), signal: AbortSignal.timeout(5000) }).then(x => x.ok ? x.json() : null).catch(() => null);
+  // Cloud vision provider (e.g. Gemini) when configured — lets QC review frames on a server with no local Ollama.
+  const vp = (s.qc as any).visionProvider as string | undefined;
+  const cloud = vp && vp !== 'ollama' ? vp as Provider : null;
+  const tags = cloud ? { capabilities: ['vision'] } : await fetch(`${s.llm.ollamaUrl}/api/show`, { method: 'POST', body: JSON.stringify({ model }), signal: AbortSignal.timeout(5000) }).then(x => x.ok ? x.json() : null).catch(() => null);
   if (!tags) throw new Error(`vision model ${model} not available in Ollama`);
   if (!(tags.capabilities || []).includes('vision')) throw new Error(`${model} has no vision capability`);
   let t = 0; const mids = r.scenes.map((x: any) => { const m = t + x.duration / 2; t += x.duration; return +m.toFixed(2); });
@@ -819,13 +834,18 @@ async function visionReview(file: string, r: any, entity: string, model: string,
     await run('ffmpeg', ['-hide_banner', '-y', '-ss', String(ft), '-i', file, '-frames:v', '1', '-vf', 'scale=512:-2', jpg]);
     const img = readFileSync(jpg).toString('base64');
     // Bounded context: the model default (256k) exhausts memory on a 16 GB Mac when an image is attached.
-    const res = await fetch(`${s.llm.ollamaUrl}/api/chat`, { method: 'POST', signal: AbortSignal.timeout(300_000), body: JSON.stringify({ model, stream: false, think: false, format: 'json', keep_alive: '10m', options: { temperature: 0, num_ctx: 4096 },
-      messages: [{ role: 'user', images: [img], content: `Look at this video frame (ignore any caption text overlay). Answer about the main object only. Return JSON {"description":"what is visible, max 15 words","object_type":"e.g. car, watch, building","matches_subject": true|false (is it plausibly ${entity}, or at least the same kind of object from that brand?),"is_toy_or_scale_model": true|false (true ONLY if it is clearly a toy, die-cast, miniature, scale model or counterfeit — a photo of a real full-size object is NOT a model),"quality_issues":[visible defects such as blur, black frame, watermark, low resolution; empty if none]}` }] }) });
-    if (!res.ok) throw new Error(`vision request failed (${res.status})`);
-    const out = JSON.parse((await res.json()).message?.content || '{}');
+    const question = `Look at this video frame (ignore any caption text overlay). Answer about the main object only. Return JSON {"description":"what is visible, max 15 words","object_type":"e.g. car, watch, building","matches_subject": true|false (is it plausibly ${entity}, or at least the same kind of object from that brand?),"is_toy_or_scale_model": true|false (true ONLY if it is clearly a toy, die-cast, miniature, scale model or counterfeit — a photo of a real full-size object is NOT a model),"quality_issues":[visible defects such as blur, black frame, watermark, low resolution; empty if none]}`;
+    let out: any;
+    if (cloud) out = await visionJson(cloud, question, img, storyId);
+    else {
+      // Bounded context: the model default (256k) exhausts memory on a 16 GB Mac when an image is attached.
+      const res = await fetch(`${s.llm.ollamaUrl}/api/chat`, { method: 'POST', signal: AbortSignal.timeout(300_000), body: JSON.stringify({ model, stream: false, think: false, format: 'json', keep_alive: '10m', options: { temperature: 0, num_ctx: 4096 }, messages: [{ role: 'user', images: [img], content: question }] }) });
+      if (!res.ok) throw new Error(`vision request failed (${res.status})`);
+      out = JSON.parse((await res.json()).message?.content || '{}');
+    }
     frames.push({ t: ft, frame: mediaUrl(jpg), shows_subject: out.matches_subject === true && out.is_toy_or_scale_model !== true, replica: out.is_toy_or_scale_model === true, objectType: String(out.object_type || ''), description: String(out.description || ''), quality_issues: Array.isArray(out.quality_issues) ? out.quality_issues.slice(0, 4) : [] });
   }
-  return { model, frames };
+  return { model: cloud ? `${cloud}:${modelFor(cloud)}` : model, frames };
 }
 
 export const STAGE_FNS: Record<Exclude<Stage, 'publish'>, (story: Doc, report: Report) => Promise<void>> = { research, script, voice, footage, render, qc, package: pkg };

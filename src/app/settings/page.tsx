@@ -7,9 +7,6 @@ import { api, useApi } from '@/lib/api';
 import { Page, Card, Button, ActionButton, Badge, Async, Field, Toggle, Segmented, ChipEditor, useToast, Notice, Modal } from '@/components/ui';
 
 const KEYS = [
-  { k: 'OPENAI_API_KEY', label: 'OpenAI API key', hint: 'Optional — enable OpenAI under AI providers after saving' },
-  { k: 'GEMINI_API_KEY', label: 'Google Gemini API key', hint: 'Optional — from aistudio.google.com/apikey' },
-  { k: 'NVIDIA_API_KEY', label: 'NVIDIA API key', hint: 'Optional — from build.nvidia.com (starts with nvapi-)' },
   { k: 'RESEND_API_KEY', label: 'Resend API key (email alerts)', hint: 'Optional — from resend.com; enables email notifications' },
   { k: 'S3_ACCESS_KEY_ID', label: 'Object storage access key ID', hint: 'Cloudflare R2 / Backblaze B2 / S3 — for off-site backups (configure the bucket in Cloud & Local Workers)' },
   { k: 'S3_SECRET_ACCESS_KEY', label: 'Object storage secret key', hint: 'Use a key limited to one bucket (least privilege)' },
@@ -38,6 +35,7 @@ export default function SettingsPage() {
           <Card title="Quality control" subtitle="AI checks run on real frames from the rendered file">
             <div className="space-y-3">
               <div className="flex items-center justify-between"><div><div className="text-[12.5px]">Multimodal frame review</div><div className="text-[11.5px] text-ink-3">Sends frames to a local Ollama vision model. Skipped (and reported as skipped) if unavailable.</div></div><Toggle checked={st.qc.multimodal} onChange={v => save('qc', { multimodal: v })} /></div>
+              <Field label="Who reviews the frames" hint="Local Ollama on this Mac, or a vision-capable cloud provider (needed on a server without Ollama; frames are sent to that provider)"><Segmented value={st.qc.visionProvider || 'ollama'} onChange={v => save('qc', { visionProvider: v })} options={[{ id: 'ollama', label: 'Local (Ollama)' }, { id: 'gemini', label: 'Gemini' }, { id: 'openai', label: 'OpenAI' }, { id: 'anthropic', label: 'Claude' }]} /></Field>
               <Field label="Vision model"><select className="input" value={st.qc.visionModel} onChange={e => save('qc', { visionModel: e.target.value })}>{[...new Set([st.qc.visionModel, ...(diag.data?.llm.models || [])])].map((m: string) => <option key={m}>{m}</option>)}</select></Field>
             </div>
           </Card>

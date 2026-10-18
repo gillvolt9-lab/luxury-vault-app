@@ -26,6 +26,7 @@ export default function Dashboard() {
                 <Badge tone="silver">Visibility {d.system.privacy}</Badge><Badge tone="silver">Max {d.system.maxUploadsPerDay} uploads/day</Badge>
                 {d.readiness.blockers > 0 && <Link href="/workers#readiness"><Badge tone="bad">{d.readiness.blockers} setup blocker(s)</Badge></Link>}
                 {d.notifications.unread > 0 && <Badge tone="info">{d.notifications.unread} unread alert(s)</Badge>}
+                <Link href="/runner"><Badge tone={d.autonomy.enabled ? 'ok' : 'silver'}>Autonomous {d.autonomy.enabled ? `ON (${d.autonomy.where})` : 'off'}</Badge></Link>
                 <Link href="/workers#readiness"><Badge tone={d.cloud.mode === 'local' ? 'silver' : 'gold'}>Mode: {d.cloud.mode}</Badge></Link>
                 {d.cloud.workersPaused && <Badge tone="warn">Workers paused (kill switch)</Badge>}
                 {d.cloud.externalAiKill && <Badge tone="warn">Paid AI blocked</Badge>}
