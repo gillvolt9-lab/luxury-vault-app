@@ -61,13 +61,15 @@ test('expired leases are reaped; restart recovery requeues the dead worker’s j
 });
 
 test('concurrent claimers in separate processes never double-claim', async () => {
-  for (let i = 0; i < 40; i++) jobs.enqueue(`c${i}`, 'concurrency');
+  const N = 200; // enough work that 4 simultaneous claimers genuinely contend
+  for (let i = 0; i < N; i++) jobs.enqueue(`c${i}`, 'concurrency');
   const claimer = path.join(__dirname, 'claimer.cjs');
-  const run = (id: string) => new Promise<string[]>((res, rej) => { const p = spawn(process.execPath, [claimer, id], { env: process.env }); let out = ''; p.stdout.on('data', d => (out += d)); p.on('close', c => c === 0 ? res(JSON.parse(out)) : rej(new Error(`claimer ${id} exited ${c}`))); });
+  const startAt = Date.now() + 1500;
+  const run = (id: string) => new Promise<string[]>((res, rej) => { const p = spawn(process.execPath, [claimer, id, String(startAt)], { env: process.env }); let out = ''; p.stdout.on('data', d => (out += d)); p.on('close', c => c === 0 ? res(JSON.parse(out)) : rej(new Error(`claimer ${id} exited ${c}`))); });
   const results = await Promise.all(['a', 'b', 'c', 'd'].map(run));
   const all = results.flat();
-  assert.equal(all.length, 40, 'every job claimed exactly once');
-  assert.equal(new Set(all).size, 40, 'no job claimed twice');
+  assert.equal(all.length, N, 'every job claimed exactly once');
+  assert.equal(new Set(all).size, N, 'no job claimed twice');
   assert.ok(results.filter(r => r.length).length >= 2, 'work was actually shared');
 });
 
