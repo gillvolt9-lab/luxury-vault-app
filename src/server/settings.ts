@@ -125,8 +125,17 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   if (cl.coordinatorUrl && !/^https:\/\/[^\s/]+(\/[^\s]*)?$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/[^\s]*)?$/.test(cl.coordinatorUrl)) throw new Error('Coordinator URL must be https:// (or http://localhost for testing)');
   for (const [k, lo, hi] of [['maxRendersPerDay', 0, 100], ['computeUsdPerHour', 0, 50], ['fixedMonthlyUsd', 0, 5000], ['monthlyComputeBudgetUsd', 0, 5000]] as const) { const v = Number(cl[k]); if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`${k} must be between ${lo} and ${hi}`); cl[k] = v; }
   if (patch.cloud?.storage) cl.storage = { ...(getSettings().cloud as any).storage, ...patch.cloud.storage };
-  if (cl.storage.endpoint && !/^https:\/\/[^\s]+$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(cl.storage.endpoint)) throw new Error('Storage endpoint must be https://');
-  if (cl.storage.bucket && !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(cl.storage.bucket)) throw new Error('Invalid bucket name');
+  if (cl.storage.endpoint) {
+    cl.storage.endpoint = String(cl.storage.endpoint).trim().replace(/\/+$/, '');
+    if (!/^https:\/\/[^\s/]+$|^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(cl.storage.endpoint)) throw new Error(/^https?:\/\/[^\s/]+\/./.test(cl.storage.endpoint)
+      ? 'Storage endpoint must be the server address only (e.g. https://s3.us-east-005.backblazeb2.com) — put the bucket name in the Bucket field, not in the endpoint'
+      : 'Storage endpoint must start with https://');
+  }
+  // S3 bucket *names* (not provider bucket IDs). B2 allows upper-case letters, so case is accepted; spaces/slashes are not.
+  if (cl.storage.bucket) {
+    cl.storage.bucket = String(cl.storage.bucket).trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$/.test(cl.storage.bucket)) throw new Error('Bucket must be the bucket NAME (3–63 letters, digits, dots or hyphens), e.g. luxury-vault — not the bucket ID or a URL');
+  }
   if (!Array.isArray(cl.hybridKinds) || !cl.hybridKinds.every((k: string) => ['discover', 'research', 'script'].includes(k))) throw new Error('hybridKinds may only include discover, research, script');
   const nt = cur.notifications;
   if (nt.emailTo && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(nt.emailTo)) throw new Error('Invalid notification email address');

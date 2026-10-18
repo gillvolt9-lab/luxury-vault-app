@@ -208,3 +208,16 @@ test('cloud batch run (LV_BATCH): works the queue, writes a valid state snapshot
   assert.equal(code, 0); assert.match(log, /LV_BATCH_DONE queue idle/);
   assert.equal(require('node:fs').readFileSync(out).subarray(0, 15).toString(), 'SQLite format 3');
 });
+
+test('storage settings: bucket NAME (B2 mixed case) accepted, endpoint with a path refused with a clear cause, B2 region derived, request path uses the name', () => {
+  const saved = JSON.parse(JSON.stringify(m.getSettings().cloud.storage));
+  assert.throws(() => m.updateSettings({ cloud: { storage: { endpoint: 'https://s3.us-east-005.backblazeb2.com/Luxury-Vault' } } }), /server address only/);
+  assert.throws(() => m.updateSettings({ cloud: { storage: { bucket: 'my bucket/x' } } }), /bucket NAME/);
+  m.updateSettings({ cloud: { storage: { endpoint: 'https://s3.us-east-005.backblazeb2.com/', bucket: 'Luxury-Vault', region: 'auto' } } });
+  const cfg = m.storageConfig();
+  assert.equal(cfg.endpoint, 'https://s3.us-east-005.backblazeb2.com'); assert.equal(cfg.bucket, 'Luxury-Vault'); assert.equal(cfg.region, 'us-east-005');
+  const r = m.signRequest(cfg, 'PUT', 'state/x.json', { body: 'x' });
+  assert.equal(new URL(r.url).pathname, '/Luxury-Vault/state/x.json');
+  assert.match(r.headers.authorization, /\/us-east-005\/s3\/aws4_request/);
+  m.updateSettings({ cloud: { storage: saved } });
+});

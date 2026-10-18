@@ -18,7 +18,10 @@ export function storageConfig(): S3Config | null {
   const st = (getSettings().cloud as any).storage;
   const accessKeyId = getSecret('S3_ACCESS_KEY_ID'), secretAccessKey = getSecret('S3_SECRET_ACCESS_KEY');
   if (!st.endpoint || !st.bucket || !accessKeyId || !secretAccessKey) return null;
-  return { endpoint: st.endpoint.replace(/\/$/, ''), bucket: st.bucket, region: st.region || 'auto', accessKeyId, secretAccessKey };
+  // SigV4 needs the real region on B2/AWS ('auto' is R2-only): take it from s3.<region>.backblazeb2.com / s3.<region>.amazonaws.com.
+  const fromHost = /^https:\/\/s3\.([a-z0-9-]+)\.(?:backblazeb2|amazonaws)\.com/.exec(st.endpoint)?.[1];
+  const region = (!st.region || st.region === 'auto') && fromHost ? fromHost : st.region || 'auto';
+  return { endpoint: st.endpoint.replace(/\/$/, ''), bucket: st.bucket, region, accessKeyId, secretAccessKey };
 }
 
 function signingKey(secret: string, date: string, region: string) {

@@ -6,7 +6,12 @@ name: cloud-run
 on:
   schedule:
     - cron: '17 */3 * * *'   # every 3 h (8 runs/day ≈ 8–16 idle minutes/day); GitHub may delay scheduled runs
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      prefix:
+        description: 'Bucket folder for an isolated test (e.g. selftest). Empty = the real vault.'
+        required: false
+        default: ''
 concurrency: { group: luxury-vault-vault, cancel-in-progress: false }   # never two runs on the same state
 permissions: { contents: read }
 
@@ -15,7 +20,7 @@ env:
   AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
   AWS_DEFAULT_REGION: ${{ vars.S3_REGION || 'auto' }}
   S3: aws s3 --endpoint-url ${{ vars.S3_ENDPOINT }} --only-show-errors
-  BUCKET: s3://${{ vars.S3_BUCKET }}
+  BUCKET: s3://${{ vars.S3_BUCKET }}${{ inputs.prefix && format('/{0}', inputs.prefix) || '' }}
   DATA: ${{ github.workspace }}/../lv-data
 
 jobs:
