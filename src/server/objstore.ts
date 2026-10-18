@@ -78,7 +78,7 @@ export async function listObjects(cfg: S3Config, prefix: string) {
   const out: { key: string; lastModified: string; size: number }[] = [];
   let token = '';
   do { // ListObjectsV2 returns at most 1,000 keys per page
-    const xml = await (await call(cfg, 'GET', '', undefined, {}, { 'list-type': '2', prefix, ...(token ? { 'continuation-token': token } : {}) })).text();
+    const xml = await (await call(cfg, 'GET', '', undefined, {}, { 'list-type': '2', ...(prefix ? { prefix } : {}), ...(token ? { 'continuation-token': token } : {}) })).text();
     out.push(...[...xml.matchAll(/<Contents>[\s\S]*?<Key>([^<]+)<\/Key>[\s\S]*?<LastModified>([^<]+)<\/LastModified>[\s\S]*?<Size>(\d+)<\/Size>[\s\S]*?<\/Contents>/g)].map(m => ({ key: m[1].replace(/&amp;/g, '&'), lastModified: m[2], size: +m[3] })));
     token = /<IsTruncated>true<\/IsTruncated>/.test(xml) ? (/<NextContinuationToken>([^<]+)</.exec(xml)?.[1] || '') : '';
   } while (token);

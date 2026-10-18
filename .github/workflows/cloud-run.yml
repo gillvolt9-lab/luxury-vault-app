@@ -21,7 +21,7 @@ env:
   AWS_DEFAULT_REGION: ${{ vars.S3_REGION || 'auto' }}
   S3: aws s3 --endpoint-url ${{ vars.S3_ENDPOINT }} --only-show-errors
   BUCKET: s3://${{ vars.S3_BUCKET }}${{ inputs.prefix && format('/{0}', inputs.prefix) || '' }}
-  DATA: ${{ github.workspace }}/../lv-data
+  DATA: /home/runner/lv-data
 
 jobs:
   run:
@@ -69,7 +69,7 @@ jobs:
         if: steps.owner.outputs.go == 'yes'
         uses: actions/cache/restore@v4
         with:
-          path: ${{ github.workspace }}/../lv-data/media
+          path: /home/runner/lv-data/media
           key: lv-media-${{ inputs.prefix || 'vault' }}-${{ github.run_id }}
           restore-keys: lv-media-${{ inputs.prefix || 'vault' }}-
 
@@ -98,7 +98,7 @@ jobs:
           LV_WORKER_ID: cloud-gha
           LV_HOST: 127.0.0.1
           LV_PORT: '8080'
-          LV_DATA_DIR: ${{ github.workspace }}/../lv-data
+          LV_DATA_DIR: /home/runner/lv-data
           LV_UI_DIR: /nonexistent
           LV_RESOURCES: ${{ github.workspace }}/scripts
           LV_TEXTCARDS: ${{ github.workspace }}/textcards
@@ -134,7 +134,7 @@ jobs:
         if: steps.owner.outputs.go == 'yes' && success()
         uses: actions/cache/save@v4
         with:
-          path: ${{ github.workspace }}/../lv-data/media
+          path: /home/runner/lv-data/media
           key: lv-media-${{ inputs.prefix || 'vault' }}-${{ github.run_id }}
 
       - name: Clear run marker
