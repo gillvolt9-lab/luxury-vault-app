@@ -7,7 +7,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { docs, jobs, events, kv, uid, DATA_DIR, MEDIA_DIR, backup, scheduleRestore, ErrorClass, redact } from './db';
 import { getSettings, updateSettings } from './settings';
 import { getSecret, setSecret, secretStatus, SECRET_KEYS } from './secrets';
-import { llmStatus, monthSpend, providerOverview, testProvider, listModels, PROVIDERS, chainFor, TASKS, Provider } from './llm';
+import { llmStatus, monthSpend, providerOverview, testProvider, listModels, PROVIDERS, chainFor, TASKS, Provider, route, PRIVATE_TASK, recentDecisions } from './llm';
 import { tools, voices, narrate, probe, run, kokoroStatus, kokoroSynthesize, normalizeAudio } from './media';
 import { STAGES, hasOutput, invalidateFrom, saveScriptEdit, nextStage, registerAsset, mediaUrl, mediaPath, currentScript, editPlan, scenePlan, render as renderStage } from './pipeline';
 import { MOTIONS, TRANSITIONS, validateEdit, sectionTimes } from './edit';
@@ -401,9 +401,14 @@ app.get('/api/audit', h(req => events.list({ limit: Math.min(500, Number(req.que
 // ---- AI providers: real status, real connection tests, model discovery, task routing
 app.get('/api/providers', h(() => {
   const l = getSettings().llm as any;
-  return { providers: providerOverview(), routes: Object.fromEntries(TASKS.map(t => [t, { setting: l.routes?.[t] || 'default', chain: chainFor(t) }])), defaultProvider: l.provider, fallback: l.fallback, timeoutSec: l.timeoutSec, maxRetries: l.maxRetries, budget: { monthUsd: +monthSpend().toFixed(4), limitUsd: getSettings().runner.monthlyBudgetUsd, perVideoUsd: getSettings().runner.perVideoBudgetUsd } };
+  // routes: what the router would do right now for each task, with a reason for every provider considered.
+  return { providers: providerOverview(), routes: Object.fromEntries(TASKS.map(t => { const r = route(t); return [t, { setting: l.routes?.[t] || 'default', routing: l.routing?.[t] || {}, private: PRIVATE_TASK[t], chain: r.chain, decisions: r.decisions, strategy: r.strategy }]; })),
+    defaultProvider: l.provider, fallback: l.fallback, allowPaidFallback: !!l.allowPaidFallback, externalKill: !!l.externalKill, timeoutSec: l.timeoutSec, maxRetries: l.maxRetries,
+    budget: { monthUsd: +monthSpend().toFixed(4), limitUsd: getSettings().runner.monthlyBudgetUsd, perVideoUsd: getSettings().runner.perVideoBudgetUsd } };
 }));
 const providerParam = (req: Request) => { const p = P(req, 'id') as Provider; if (!(PROVIDERS as readonly string[]).includes(p)) throw notFound('Provider'); return p; };
+app.get('/api/providers/decisions', h(() => recentDecisions(40)));
+app.post('/api/providers/:id/cooldown/clear', h(req => { const p = providerParam(req); kv.set(`provider_cooldown_${p}`, null); return { ok: true }; }));
 app.post('/api/providers/:id/test', h(async req => { const r = await testProvider(providerParam(req)); events.log(r.ok ? 'success' : 'warn', 'ai', `Connection test ${r.provider}: ${r.status}${r.error ? ` — ${r.error}` : ''}`); return r; }));
 app.get('/api/providers/:id/models', h(async req => ({ models: await listModels(providerParam(req)) })));
 app.get('/api/sfx', h(async () => { await ensureGeneratedSfx(); return sfxLibrary(); }));

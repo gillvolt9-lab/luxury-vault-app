@@ -1,83 +1,52 @@
-# Luxury Vault — Cloud Deployment Decision (for owner approval)
+# Luxury Vault — $0 Cloud Plan (for owner approval)
 
-Prepared 17 Oct 2026 for release 0.7.0. **Nothing described here has been provisioned or paid for.**
-Prices below were read from the providers' official pricing pages on 17 Oct 2026; they can change.
+Prepared 17 Oct 2026 for release 0.8.0. **Nothing has been created, deployed or paid for.** Every number below was read
+from the provider's official page today; free tiers change, so they are re-checked at sign-up.
 
-## 1. Recommendation in one paragraph
-Run Luxury Vault on **one small always-on Linux server** (DigitalOcean Basic Droplet, 4 vCPU / 8 GiB,
-**$48/month**, US region) using the prepared container image (`deploy/`), with **Cloudflare R2** for off-site backups
-and finished videos (free up to 10 GB), **Google Gemini 2.5 Flash** for research/scripts/metadata on the server
-(about **$0.02 per video**, free tier available), and Caddy for automatic HTTPS. Expected total: **≈ $50/month
-at 3 videos/day**. Your Mac stays fully usable (Local mode) and can optionally help the server (Hybrid mode).
+## Recommendation
+Run the existing container stack on **Oracle Cloud "Always Free" Arm (Ampere A1)** with free cloud AI, free storage,
+free email and a free hostname. Expected cost: **$0/month**, within the limits below.
 
-## 2. Workload dependency matrix (from the actual code)
-
-| Component | Today | On the server | Notes / replacement |
+| Need | Free service (verified) | Free limit | What happens at the limit |
 |---|---|---|---|
-| API + web UI (Express + static Next export) | Mac process | ✅ runs as `web` role | Behind HTTPS + admin token (tested: lockout, CSRF) |
-| Database (SQLite, WAL) | `~/Library/Application Support/...` | ✅ on a persistent volume | Shared by web/scheduler/worker on one host; off-site backups to R2 |
-| Durable job queue + leases | SQLite | ✅ same | Crash recovery tested (worker SIGKILL mid-render → re-queued, no duplicate) |
-| Scheduler (slots, missed-slot policy, analytics sync, retention, backups) | Mac loop | ✅ `scheduler` role | Separate process |
-| Workers (research → QC) | Mac | ✅ `worker` role (`cloud-worker-1`) | Kill switch + daily render cap |
-| Ollama (qwen3.5:9b) | Mac | ❌ not on this server | **Replaced by Gemini 2.5 Flash** (external, paid/free tier) — or Hybrid: the Mac does AI text jobs when it is on |
-| Vision QC (qwen3.5:9b vision) | Mac | ⚠️ skipped on server | The check is reported as *skipped*, never faked; other QC gates still block bad videos |
-| Kokoro am_adam TTS | Mac venv | ✅ bundled (CPU) | Same model and voice; slower on CPU (estimate 1–2 min/video, **not yet measured on the server**) |
-| FFmpeg render | Mac | ✅ bundled | Estimate 3–6 min/video on 4 shared vCPUs (**not yet measured**) |
-| Caption/thumbnail text renderer | macOS Swift | ✅ Linux Pillow renderer | Same layout/geometry; OFL fonts (Playfair Display, Montserrat) replace Didot/Avenir |
-| Footage / music / license checks | Mac | ✅ same APIs | Commons, Pexels |
-| YouTube upload + analytics | Mac (Keychain token) | ✅ | Needs the server's redirect URI added to your existing OAuth client and a one-time re-authorization **with the same scopes** |
-| Email alerts (Resend) | Mac | ✅ | Needs a Resend key |
-| Mac notifications | Mac | Mac only | Alerts raised while the Mac is off are queued and shown at next launch |
-| Credentials | macOS Keychain | Server env file (root-only, not in Git, not in the image) | Use per-service, least-privilege keys |
+| Server (web + scheduler + worker, Kokoro, FFmpeg, SQLite) | Oracle Always Free Arm A1 | 1,500 OCPU-hours and 9,000 GB-hours per month (= 2 cores + 12 GB running 24/7), "usable as 1 VM or 2 VMs" | Always Free resources are not billed; nothing beyond them is created |
+| Text AI (research, scripts, metadata) | Google Gemini free tier; Groq free plan as fallback | Gemini: free, rate-limited; Groq: e.g. gpt-oss-120b 30 req/min, 1,000 req/day, 200K tokens/day | Router puts the provider in cooldown and waits; it never switches to a paid provider unless you allow it |
+| Vision QC (frames show the subject?) | Gemini free tier (image input) | Same as above | QC check reported as skipped, never faked |
+| Storage (off-site backups, finished videos) | Cloudflare R2 | 10 GB-month, 1M writes, 10M reads free; no egress fees | App warns at 8 GB; 30-day retention keeps usage down |
+| Email alerts (cloud path, Mac not needed) | Resend Free | 3,000 emails/month, 100/day | Alerts still recorded in the app |
+| HTTPS hostname | DuckDNS + Caddy (Let's Encrypt) | Free | — |
+| YouTube Data / Analytics API | Google quota | 10,000 units/day; uploads have their own bucket | App tracks quota |
 
-## 3. Options compared (verified prices, 17 Oct 2026)
+**Free tier ≠ trial:** Oracle also gives a $300, 30-day *trial credit* — the plan does **not** depend on it and you
+should **not** upgrade to Pay As You Go. NVIDIA NIM gives developer *credits* (not a permanent free tier). Gemini's
+free tier may use prompts to improve Google products (use only for content you are happy to share that way).
 
-| Option | Monthly fixed | Fit | Verdict |
-|---|---|---|---|
-| **DigitalOcean Basic 4 vCPU / 8 GiB** | **$48** (2 vCPU/4 GiB: $24; CPU-Optimized 4 vCPU/8 GiB: $84) | Always-on, simple, 5 TB transfer included, flat monthly price | **Recommended** |
-| Fly.io Machines | performance-2x 4 GB: **$66** always-on (+$6/GB RAM; volume $0.15/GB) | Good, but costlier for an always-on scheduler; SQLite ties you to one machine | Alternative |
-| Hetzner Cloud | Could not verify — prices did not load and every listed product showed "currently unavailable" today | Historically cheapest | Re-check when ordering |
-| Serverless (Lambda / Cloud Run jobs) | Pay-per-use | 15-minute/ephemeral limits, no durable local disk for SQLite, 1–2 GB image cold starts | **Rejected** for rendering |
+## Honest limits and risks
+- **Capacity:** Oracle states Always Free is "subject to capacity limits" — an Arm VM may be unavailable in some regions at sign-up; retrying later or another home region is the usual fix.
+- **Card at sign-up:** Oracle asks for a card for identity verification; Always Free usage is not charged.
+- **Idle reclamation:** Oracle may reclaim Always Free compute it considers idle — keep the scheduler running (it is not idle) and check the instance after the first week.
+- **Throughput:** about 2 cores. Kokoro + render per Short is estimated at ~5–10 min on this CPU (**not yet measured on the real VM**) → a few videos/day is realistic, not unlimited.
+- **Free AI rate limits** cap daily volume (Groq 200K tokens/day ≈ 8 videos); quality differs from local qwen3.5 — compare outputs in the first week.
+- **No Ollama on the server** (12 GB is not enough for comfortable local LLM + rendering); the Mac can still help in Hybrid mode when it is on.
 
-Object storage: **Cloudflare R2** — $0.015/GB-month, free 10 GB/month, 1 M writes and 10 M reads free, **no egress fees**.
-AI: **Gemini 2.5 Flash** — $0.30 / 1M input tokens, $2.50 / 1M output tokens; a free tier exists (free-tier prompts may be used by Google to improve products — use the paid tier if that matters).
+## What runs where after deployment
+Everything in the production workflow runs on the server: scheduler, queue, discovery, research, script, Kokoro am_adam
+narration, footage + license checks, render (Linux caption renderer), thumbnails, QC incl. Gemini vision, approval
+policy, scheduling, YouTube upload (only if you authorize live uploads), analytics sync, email alerts, backups to R2,
+health watch. Your Mac becomes optional (open the app or the HTTPS dashboard to review/approve).
 
-## 4. Cost estimates (per month)
+## Steps (after you approve) — about 45 minutes, all free
+1. **Oracle Cloud:** sign up (Always Free), create an *Ampere A1* instance: Ubuntu 24.04, 2 OCPU / 12 GB, paste `deploy/oracle/cloud-init.yaml` as the initialization script, add your SSH key. In the subnet's security list allow TCP 80 and 443.
+2. **DuckDNS:** create a subdomain (e.g. `luxuryvault.duckdns.org`) pointing at the instance's public IP.
+3. **Keys:** Gemini key (aistudio.google.com/apikey), Groq key (console.groq.com/keys), Cloudflare R2 bucket + bucket-scoped key, Resend key. Put them with fresh random admin/worker tokens into `deploy/.env` (template: `deploy/.env.example`).
+4. **YouTube:** in your existing Google OAuth client add `https://<your-duckdns-name>/api/youtube/callback` as a redirect URI (same scopes — nothing else changes).
+5. **Deploy:** `deploy/push.sh ubuntu@<server-ip>` (sends committed source + the secrets file only).
+6. Open `https://<your-duckdns-name>` (admin token), reconnect YouTube, run **Test** on Gemini/Groq, **Test storage**, then **Start acceptance run** and turn your Mac off. The run must reach **PASS MAC OFF** before calling the cloud verified.
+7. (Optional, with your go-ahead) copy your 94 stories: Diagnostics → backup on the Mac → upload → restore on the server.
 
-| Usage | Server | Storage (R2) | AI (Gemini) | Other | **Total** |
-|---|---|---|---|---|---|
-| Low — 1 video/day | $24 (2 vCPU/4 GiB; benchmark first) | $0 (≤10 GB) | ≈$0.60 (or $0 free tier) | domain ≈$1 | **≈ $26** |
-| Moderate — 3 videos/day | $48 | $0 (30-day retention keeps it ≤10 GB) | ≈$2 | ≈$1 | **≈ $51** |
-| Higher — 5+ videos/day, faster renders | $84 (CPU-Optimized) | ≈$0.30 | ≈$3–5 | ≈$1 | **≈ $90** |
+## Safety that stays on
+Publishing stays dry run / Private / max 3 per day until you separately authorize it; the runner stays paused until you
+turn on Autonomous Mode; paid fallbacks are off; kill switches (workers, paid AI) work from the dashboard.
 
-Assumptions: ~25k AI tokens per video; ~30 MB of deliverables per video; YouTube API, Pexels and Commons are free.
-**Costs that continue while paused:** the server's monthly price and stored data. Workers paused ≠ server off.
-**Hard limits:** DigitalOcean bills a fixed monthly price per droplet; R2 and Gemini have **no hard spending cap** —
-the app enforces its own AI budget, daily render cap and two kill switches (pause workers, block paid AI).
-
-## 5. Security & backup
-- Single-user, private deployment: every route requires the admin token (constant-time check, 10-failure lockout,
-  same-host CSRF check); only `/api/health`, `/api/ready`, the token-authenticated worker protocol and the one-time
-  OAuth callback are open. HTTPS via Caddy with HSTS; firewall: only ports 80/443 (+ SSH by key).
-- Secrets live only in the server's `deploy/.env` (mode 600, never committed, never baked into the image).
-- R2 bucket private (anonymous read is checked by the storage test); a bucket-scoped API token; downloads via 1-hour presigned links.
-- Backups: database snapshot to R2 every 6 h (keep 14), deliverables archived per render version; restore = fetch + restore-on-restart (tested).
-
-## 6. Deployment plan (after your approval)
-1. You create accounts (DigitalOcean, Cloudflare R2, Google AI Studio key; optional Resend, a domain).
-2. Create a $48 droplet (Ubuntu, Docker), firewall 80/443/SSH, point a domain at it.
-3. Copy `deploy/` + source, fill `deploy/.env`, `docker compose up -d --build` (build includes Kokoro + fonts).
-4. Verify `/api/ready`; on the server set Settings → AI providers → Gemini (enable + Test) as the default; then from the Mac: Cloud & Local Workers → Test coordinator, Test storage.
-5. Add `https://<domain>/api/youtube/callback` to your existing Google OAuth client; reconnect YouTube on the server (same scopes).
-6. **Data:** upload a backup of the Mac database (94 stories) and restore it on the server — only with your go-ahead.
-7. Keep publishing in **dry run / Private / 3 per day**, runner **paused**; run one dry-run production end-to-end on the server.
-
-## 7. Rollback / deletion
-Destroying the droplet and the R2 bucket stops all charges; the Mac app keeps working in Local mode with its own
-data (never modified by deployment). Off-site backups can be downloaded first. Lock-in is low: Docker image,
-S3-compatible storage, SQLite file — any VPS or S3 provider works.
-
-## 8. What I need from you to proceed
-- **Approval** of the provider and the ≈ $50/month budget (or choose Low/Higher).
-- Accounts + keys: DigitalOcean, Cloudflare R2 (bucket + bucket-scoped token), Gemini API key, a domain (or DuckDNS), optional Resend.
-- Permission to copy your database to the server and to re-authorize YouTube there (same scopes).
+## Rollback / deletion
+Terminate the instance and delete the bucket — nothing else exists. The Mac app keeps working in Local mode with its own data.

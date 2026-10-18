@@ -61,3 +61,32 @@ test('editor routes: plan needs inputs, edits are validated, publishing safety s
   assert.equal(s.editor.music, 'auto');
   assert.equal((await call('PATCH', '/api/settings', { editor: { musicLufs: 0 } })).status, 400, 'music level validated');
 });
+
+test('API response shapes the new screens depend on (providers, decisions, autonomy, acceptance, cloud)', async () => {
+  const prov = (await call('GET', '/api/providers')).body;
+  assert.equal(prov.providers.length, 11);
+  for (const t of ['research', 'script', 'package', 'analysis']) { const r = prov.routes[t]; assert.ok(Array.isArray(r.decisions) && Array.isArray(r.chain) && typeof r.private === 'boolean' && typeof r.routing === 'object', t); }
+  assert.equal(typeof prov.allowPaidFallback, 'boolean'); assert.equal(typeof prov.externalKill, 'boolean');
+  assert.ok(prov.providers.every((p: any) => 'billing' in p && 'allowPrivate' in p && 'usage' in p && 'free' in p));
+  assert.ok(Array.isArray((await call('GET', '/api/providers/decisions')).body));
+  assert.equal((await call('POST', '/api/providers/groq/cooldown/clear', {})).status, 200);
+  const auto = (await call('GET', '/api/autonomy')).body;
+  assert.ok(Array.isArray(auto.items) && typeof auto.blockers === 'number' && typeof auto.enabled === 'boolean');
+  assert.ok(Array.isArray((await call('GET', '/api/acceptance')).body));
+  const cloud = (await call('GET', '/api/cloud')).body;
+  assert.ok(cloud.cost && Array.isArray(cloud.workers) && Array.isArray(cloud.jobs));
+  assert.ok(Array.isArray((await call('GET', '/api/audit')).body));
+});
+
+test('frontend → backend contract: every API path the UI calls has a registered server route', () => {
+  const { readdirSync, statSync } = require('node:fs');
+  const walk = (d: string): string[] => readdirSync(d).flatMap((f: string) => { const p = path.join(d, f); return statSync(p).isDirectory() ? walk(p) : /\.tsx?$/.test(f) ? [p] : []; });
+  const files = [...walk(path.join(ROOT, 'src/app')), ...walk(path.join(ROOT, 'src/components')), ...walk(path.join(ROOT, 'src/lib'))];
+  const server = readFileSync(path.join(ROOT, 'src/server/index.ts'), 'utf8');
+  const routes = [...server.matchAll(/app\.(get|post|patch|put|delete)\('([^']+)'/g)].map(m => new RegExp('^' + m[2].replace(/:[a-zA-Z]+/g, '[^/]+').replace(/\*/g, '.*') + '$'));
+  const called = new Set<string>();
+  for (const f of files) for (const m of readFileSync(f, 'utf8').matchAll(/[`'"](\/api\/[^`'"?\s]*)/g)) called.add(m[1].replace(/\$\{[^}]+\}/g, 'X').replace(/\/$/, ''));
+  const missing = [...called].filter(p => !routes.some(r => r.test(p)));
+  assert.ok(called.size > 40, `found ${called.size} UI API paths`);
+  assert.deepEqual(missing, [], `UI calls paths with no server route: ${missing.join(', ')}`);
+});
