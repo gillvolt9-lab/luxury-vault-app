@@ -78,6 +78,8 @@ export function route(task: Task, storyId?: string): { chain: Provider[]; decisi
     const d = (reason: string, eligible = false) => decisions.push({ provider: p, eligible, reason });
     if (REGISTRY[p].external && l.externalKill) { d('Paid AI kill switch is on'); continue; }
     if (!enabled(p)) { d('Not enabled'); continue; }
+    // Free-only (default on): a cloud provider whose model is not confirmed free is never called, even as primary.
+    if (l.freeOnly !== false && REGISTRY[p].external && billing(p) !== 'free') { d(`Free-only mode: ${billing(p) === 'paid' ? 'paid' : 'cost not confirmed free'} — blocked`); continue; }
     if (REGISTRY[p].key && !providerKey(p)) { d('No API key saved'); continue; }
     if (!modelFor(p)) { d('No model selected'); continue; }
     if (PRIVATE_TASK[task] && REGISTRY[p].external && cfg(p).allowPrivate === false) { d('Not permitted to process private content'); continue; }

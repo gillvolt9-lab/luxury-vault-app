@@ -46,6 +46,7 @@ before(async () => {
   for (const p of ['gemini', 'groq', 'cerebras', 'openrouter', 'nvidia', 'mistral', 'deepseek', 'together', 'openai', 'anthropic']) process.env[`LV_${p.toUpperCase()}_BASE`] = `${base}/${p}`;
   Object.assign(process.env, { GROQ_API_KEY: 'gsk_test_key_1234567890', GEMINI_API_KEY: 'AIza-test-gemini-key', ANTHROPIC_API_KEY: 'sk-ant-test-key-123456', DEEPSEEK_API_KEY: 'deepseek-test-key-1234' });
   m = { ...(await import('../src/server/db')), ...(await import('../src/server/settings')), ...(await import('../src/server/llm')), ...(await import('../src/server/autonomy')), ...(await import('../src/server/acceptance')), ...(await import('../src/server/runner')) };
+  m.updateSettings({ llm: { freeOnly: false } }); // these tests exercise the paid-provider paths (budgets, fallbacks)
   m.updateSettings({ notifications: { native: false }, llm: { ollamaUrl: `${base}/ollama-down`, maxRetries: 0 } });
 });
 after(() => { server.close(); for (const p of procs) p.kill('SIGKILL'); });
@@ -187,4 +188,13 @@ test('first boot of a cloud deployment routes AI to free cloud providers and lea
   assert.equal(s.qc.visionProvider, 'gemini'); assert.equal(s.cloud.mode, 'cloud');
   assert.equal(s.publishing.mode, 'dry_run'); assert.equal(s.publishing.privacy, 'private'); assert.equal(s.publishing.maxUploadsPerDay, 3);
   assert.equal(s.runner.state, 'paused', 'nothing starts by itself');
+});
+
+test('free-only mode (default) never routes to a paid or unconfirmed-cost cloud provider, even as primary', () => {
+  m.updateSettings({ llm: { freeOnly: true, enabled: { groq: true, anthropic: true }, providers: { groq: { billing: 'free' }, anthropic: { billing: 'paid' }, openrouter: { billing: 'free', model: 'google/gemini-2.5-pro' } }, routing: { script: { primary: 'anthropic', fallbacks: ['openrouter', 'groq'] } } } });
+  const r = m.route('script');
+  assert.ok(!r.chain.includes('anthropic') && !r.chain.includes('openrouter'), r.chain.join());
+  assert.match(r.decisions.find((d: any) => d.provider === 'anthropic').reason, /Free-only/);
+  assert.equal(m.billing('openrouter'), 'paid', 'an OpenRouter model without :free is paid whatever the label says');
+  m.updateSettings({ llm: { freeOnly: false } });
 });

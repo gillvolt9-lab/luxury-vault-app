@@ -50,6 +50,7 @@ before(async () => {
     OPENAI_API_KEY: 'sk-test-openai-key-123456', GEMINI_API_KEY: 'AIza-test-gemini', YOUTUBE_CLIENT_ID: 'cid', YOUTUBE_CLIENT_SECRET: 'cs', YOUTUBE_REFRESH_TOKEN: '1//r' });
   m = { ...(await import('../src/server/db')), ...(await import('../src/server/settings')), ...(await import('../src/server/llm')), ...(await import('../src/server/analytics')),
     ...(await import('../src/server/lifecycle')), ...(await import('../src/server/runner')), ...(await import('../src/server/retention')), ...(await import('../src/server/notify')), ...(await import('../src/server/sfx')), ...(await import('../src/server/sources')) };
+  m.updateSettings({ llm: { freeOnly: false } }); // these tests exercise the paid-provider paths (budgets, fallbacks)
   m.updateSettings({ notifications: { native: false }, llm: { ollamaUrl: `${base}/ollama` } });
 });
 after(() => server.close());

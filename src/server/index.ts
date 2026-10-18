@@ -403,7 +403,7 @@ app.get('/api/providers', h(() => {
   const l = getSettings().llm as any;
   // routes: what the router would do right now for each task, with a reason for every provider considered.
   return { providers: providerOverview(), routes: Object.fromEntries(TASKS.map(t => { const r = route(t); return [t, { setting: l.routes?.[t] || 'default', routing: l.routing?.[t] || {}, private: PRIVATE_TASK[t], chain: r.chain, decisions: r.decisions, strategy: r.strategy }]; })),
-    defaultProvider: l.provider, fallback: l.fallback, allowPaidFallback: !!l.allowPaidFallback, externalKill: !!l.externalKill, timeoutSec: l.timeoutSec, maxRetries: l.maxRetries,
+    defaultProvider: l.provider, fallback: l.fallback, allowPaidFallback: !!l.allowPaidFallback, freeOnly: l.freeOnly !== false, externalKill: !!l.externalKill, timeoutSec: l.timeoutSec, maxRetries: l.maxRetries,
     budget: { monthUsd: +monthSpend().toFixed(4), limitUsd: getSettings().runner.monthlyBudgetUsd, perVideoUsd: getSettings().runner.perVideoBudgetUsd } };
 }));
 const providerParam = (req: Request) => { const p = P(req, 'id') as Provider; if (!(PROVIDERS as readonly string[]).includes(p)) throw notFound('Provider'); return p; };

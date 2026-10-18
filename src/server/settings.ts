@@ -39,7 +39,7 @@ export const DEFAULT_SETTINGS = {
     // Per-provider settings (model, billing tier, budget, private-content permission) and per-task routing.
     providers: {} as Record<string, { model?: string; billing?: 'free' | 'paid' | 'unknown'; budgetUsd?: number; allowPrivate?: boolean }>,
     routing: {} as Record<string, { primary?: string; fallbacks?: string[]; strategy?: 'preferred' | 'cheapest' }>,
-    allowPaidFallback: false },
+    allowPaidFallback: false, freeOnly: true },
   // Kokoro am_adam is the channel voice. macOS `say` is only a labelled, opt-in fallback (QC blocks it by default).
   voice: { provider: 'kokoro' as 'kokoro' | 'macos_say', kokoroVoice: 'am_adam', kokoroSpeed: 1.0, fallback: 'block' as 'block' | 'macos_say', voice: 'Daniel', rate: 175, targetLufs: -14, requireKokoro: true },
   captions: { theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 4, maxChars: 26, burnIn: true, safeBottomPct: 22, safeTopPct: 12, safeRightPct: 14, fontSize: 64, font: 'Avenir Next Demi Bold', textColor: '#F5F5F5', highlightColor: '#E9C46A', highlight: true, panelOpacity: 0.45, minSyncPct: 0.85 },

@@ -23,7 +23,8 @@ export function Providers({ st, save, onKeys }: { st: any; save: (section: strin
       <div className="flex flex-wrap items-center gap-3 mb-3 text-[12px]">
         {d.externalKill && <Badge tone="warn">Paid AI kill switch ON — only local AI runs</Badge>}
         <span>Paid AI this month: <b className="tabular">${d.budget.monthUsd.toFixed(2)}</b> of ${d.budget.limitUsd} (per video ${d.budget.perVideoUsd})</span>
-        <label className="flex items-center gap-2 ml-auto">Allow paid fallback when a free provider fails<Toggle checked={d.allowPaidFallback} onChange={v => setLlm({ allowPaidFallback: v })} /></label>
+        <label className="flex items-center gap-2 ml-auto">Free providers only<Toggle checked={d.freeOnly} onChange={v => setLlm({ freeOnly: v })} /></label>
+        <label className="flex items-center gap-2">Allow paid fallback when a free provider fails<Toggle checked={d.allowPaidFallback} onChange={v => setLlm({ allowPaidFallback: v })} /></label>
       </div>
       <div className="grid grid-cols-2 gap-2.5">
         {d.providers.map((p: any) => <ProviderCard key={p.id} p={p} expanded={open === p.id} onToggle={() => setOpen(open === p.id ? null : p.id)} setLlm={setLlm} reload={() => { q.reload(); onKeys(); }} />)}
