@@ -3,8 +3,10 @@
 The cloud (GitHub Actions, free private-repo minutes) works the vault every 3 hours while it owns it. Publishing stays
 **dry run / Private**; every video needs its own approval; only free AI (Groq free plan) is reachable from the cloud.
 
-**Current trial:** launched 2026-10-18T20:13:42Z (app 0.8.4, branch `phase1-native-ui`), `LV_TRIAL_END=2026-11-17T20:13:37Z`.
-Scheduled runs: cron `17 */3 * * *` UTC (GitHub may delay or skip scheduled runs under load).
+**Current trial:** launched 2026-10-18T20:13:42Z (branch `phase1-native-ui`; app 0.8.5 since 2026-10-18T23:2xZ), `LV_TRIAL_END=2026-11-17T20:13:37Z`.
+Scheduled runs: cron `17 */3 * * *` UTC (GitHub may delay or skip scheduled runs under load). **As of 23:25Z on launch day
+no scheduled run had fired** (the 21:17Z slot was skipped). If none appears in Actions by the next day, a manual run
+(Run workflow → target production) does the same work and respects the deadline.
 
 ## Switches (GitHub → Settings → Secrets and variables → Actions → Variables)
 | Variable | Meaning |
