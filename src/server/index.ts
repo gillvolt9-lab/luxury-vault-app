@@ -818,6 +818,12 @@ app.post('/api/cloud/backup', h(async () => { const cfg = storageConfig(); if (!
 app.get('/api/cloud/backups', h(async () => { const cfg = storageConfig(); if (!cfg) return []; return (await listObjects(cfg, 'backups/')).sort((a, b) => b.key.localeCompare(a.key)); }));
 app.post('/api/cloud/backups/fetch', h(async req => { const cfg = storageConfig(); if (!cfg) throw new Error('Object storage is not configured'); const file = await fetchBackup(cfg, String(req.body.key || '')); return { file: path.basename(file), path: file, note: 'Downloaded. Use Restore in Diagnostics & backup to apply it on next launch.' }; }));
 app.get('/api/cloud/download', h(req => { const cfg = storageConfig(); if (!cfg) throw new Error('Object storage is not configured'); const key = String(req.query.key || ''); if (!/^deliverables\/[\w-]+\/v\d+\/[\w.-]+$/.test(key)) throw new Error('Only archived deliverables can be downloaded'); return { url: presign(cfg, key, 3600), expiresInSeconds: 3600 }; }));
+app.get('/api/cloud/handoff', h(() => import('./handoff').then(m => m.handoffStatus())));
+app.post('/api/cloud/handoff', h(req => {
+  const to = req.body?.to;
+  if (to !== 'cloud' && to !== 'mac') throw Object.assign(new Error("to must be 'cloud' or 'mac'"), { status: 400 });
+  return import('./handoff').then(m => m.handOff(to, { acceptance: to === 'cloud' && req.body?.acceptance === true }));
+}));
 app.post('/api/cloud/controls', h(req => {
   const b = req.body, patch: any = {};
   if ('workersPaused' in b) patch.cloud = { workersPaused: !!b.workersPaused };

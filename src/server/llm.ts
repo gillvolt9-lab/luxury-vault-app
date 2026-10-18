@@ -47,7 +47,9 @@ export const modelFor = (p: Provider): string => {
   return cfg(p).model || legacy[p] || REGISTRY[p].defaultModel;
 };
 const enabled = (p: Provider) => p === 'ollama' || !!L().enabled?.[p];
-export const billing = (p: Provider): 'free' | 'paid' | 'unknown' => p === 'ollama' ? 'free' : cfg(p).billing || 'unknown';
+// OpenRouter bills per model: a 'free' label only holds for its ':free' model variants, so a paid model can't be routed as free.
+export const billing = (p: Provider): 'free' | 'paid' | 'unknown' => p === 'ollama' ? 'free'
+  : p === 'openrouter' && cfg(p).billing === 'free' && !modelFor(p).endsWith(':free') ? 'paid' : cfg(p).billing || 'unknown';
 const priceOf = (p: Provider, model: string) => (REGISTRY[p].prices as Record<string, [number, number]>)[model] || (REGISTRY[p].prices as Record<string, [number, number]>)[model.replace(/^models\//, '')];
 /** Relative cost per 1M tokens (in + out) for ordering; free = 0, unknown = Infinity (ranked last, never assumed free). */
 const costRank = (p: Provider) => billing(p) === 'free' ? 0 : (() => { const pr = priceOf(p, modelFor(p)); return pr ? pr[0] + pr[1] : Infinity; })();
@@ -124,7 +126,7 @@ async function callOnce(p: Provider, messages: { role: string; content: string }
     body = { model, max_tokens: test ? 5 : 4096, temperature: opts.temperature ?? 0.7, ...(system ? { system } : {}), messages: messages.filter(m => m.role !== 'system') };
   } else {
     url = `${def.base}/chat/completions`; headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
-    body = { model, messages, temperature: opts.temperature ?? 0.7, ...(test ? { max_tokens: 5 } : {}), ...(opts.json ? { response_format: { type: 'json_object' } } : {}) };
+    body = { model, messages, temperature: opts.temperature ?? 0.7, ...(test ? { max_tokens: 64 } : {}), ...(opts.json ? { response_format: { type: 'json_object' } } : {}) };
   }
   const res = await fetch(url, { method: 'POST', headers, signal: AbortSignal.timeout(timeout), body: JSON.stringify(body) })
     .catch(e => { throw new JobError(`${def.name} request failed: ${e.name === 'TimeoutError' ? `timed out after ${timeout / 1000}s` : e.message}`, 'transient'); });

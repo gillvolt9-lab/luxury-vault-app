@@ -1,0 +1,114 @@
+# Luxury Vault cloud run — works the production queue while the Mac is off, on GitHub's free hosted runners
+# (private repo: 2,000 min/month on GitHub Free; no payment method needed). Runs only after the Mac has handed the vault
+# to the cloud (state/owner.json = cloud). State + media live in your private bucket; secrets in GitHub Actions secrets.
+# Publishing safety is whatever the vault's own settings say (paused / dry run / private stay as you set them).
+name: cloud-run
+on:
+  schedule:
+    - cron: '17 */3 * * *'   # every 3 h (8 runs/day ≈ 8–16 idle minutes/day); GitHub may delay scheduled runs
+  workflow_dispatch: {}
+concurrency: { group: luxury-vault-vault, cancel-in-progress: false }   # never two runs on the same state
+permissions: { contents: read }
+
+env:
+  AWS_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+  AWS_DEFAULT_REGION: ${{ vars.S3_REGION || 'auto' }}
+  S3: aws s3 --endpoint-url ${{ vars.S3_ENDPOINT }} --only-show-errors
+  BUCKET: s3://${{ vars.S3_BUCKET }}
+  DATA: ${{ github.workspace }}/../lv-data
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Is the vault handed to the cloud?
+        id: owner
+        run: |
+          if ! $S3 cp "$BUCKET/state/owner.json" owner.json 2>/dev/null; then echo "No handoff yet — skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
+          owner=$(python3 -c "import json;print(json.load(open('owner.json'))['owner'])")
+          echo "Vault owner: $owner"; [ "$owner" = cloud ] && echo "go=yes" >> "$GITHUB_OUTPUT" || echo "go=no" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.owner.outputs.go == 'yes'
+      - uses: actions/setup-node@v4
+        if: steps.owner.outputs.go == 'yes'
+        with: { node-version: 24, cache: npm }
+      - name: Kokoro + model cache
+        if: steps.owner.outputs.go == 'yes'
+        id: kcache
+        uses: actions/cache@v4
+        with: { path: ~/kokoro, key: kokoro-0.9.4-cpu-v1 }
+
+      - name: Install (system packages, Kokoro on CPU, OFL fonts, server bundle)
+        if: steps.owner.outputs.go == 'yes'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg espeak-ng
+          if [ ! -x ~/kokoro/venv/bin/python ]; then
+            python3 -m venv ~/kokoro/venv
+            ~/kokoro/venv/bin/pip install -q --index-url https://download.pytorch.org/whl/cpu torch
+            ~/kokoro/venv/bin/pip install -q "kokoro==0.9.4" soundfile pillow https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+            HF_HOME=~/kokoro/hf ~/kokoro/venv/bin/python -c "from kokoro import KPipeline; KPipeline(lang_code='a', repo_id='hexgrad/Kokoro-82M')"
+            mkdir -p ~/kokoro/fonts
+            curl -fsSL -o ~/kokoro/fonts/PlayfairDisplay.ttf "https://github.com/google/fonts/raw/main/ofl/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf"
+            curl -fsSL -o ~/kokoro/fonts/Montserrat.ttf "https://github.com/google/fonts/raw/main/ofl/montserrat/Montserrat%5Bwght%5D.ttf"
+          fi
+          printf '#!/bin/sh\nexec %s/kokoro/venv/bin/python %s/scripts/textcards.py "$@"\n' "$HOME" "$PWD" > textcards && chmod +x textcards
+          npm ci --ignore-scripts --no-audit --no-fund && npm run build:server
+
+      - name: Mark run active, fetch state + media
+        if: steps.owner.outputs.go == 'yes'
+        run: |
+          echo "{\"startedAt\":\"$(date -u +%FT%TZ)\",\"run\":\"$GITHUB_RUN_ID\"}" > running.json && $S3 cp running.json "$BUCKET/state/running.json"
+          mkdir -p "$DATA/media" "$DATA/backups"
+          $S3 cp "$BUCKET/state/vault.db" "$DATA/vault.db"
+          python3 -c "import sqlite3,sys;r=sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0];assert r=='ok',r" "$DATA/vault.db"
+          $S3 sync "$BUCKET/media/" "$DATA/media/"
+
+      - name: Work the queue (exits when idle or after 40 min)
+        if: steps.owner.outputs.go == 'yes'
+        timeout-minutes: 48
+        env:
+          LV_BATCH: '1'
+          LV_BATCH_MINUTES: '40'
+          LV_STATE_OUT: ${{ github.workspace }}/../state-out.db
+          LV_ROLE: all
+          LV_WORKER_ID: cloud-gha
+          LV_HOST: 127.0.0.1
+          LV_PORT: '8080'
+          LV_DATA_DIR: ${{ github.workspace }}/../lv-data
+          LV_UI_DIR: /nonexistent
+          LV_RESOURCES: ${{ github.workspace }}/scripts
+          LV_TEXTCARDS: ${{ github.workspace }}/textcards
+          LV_KOKORO_DIR: /home/runner/kokoro
+          HF_HOME: /home/runner/kokoro/hf
+          HF_HUB_OFFLINE: '1'
+          LV_FONT_DIR: /home/runner/kokoro/fonts
+          NODE_NO_WARNINGS: '1'
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: node server-dist/server.cjs
+
+      - name: Save state + media (only if the vault is still ours)
+        if: steps.owner.outputs.go == 'yes'
+        run: |
+          python3 -c "import sqlite3,sys;r=sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0];assert r=='ok',r" ../state-out.db
+          $S3 cp "$BUCKET/state/owner.json" owner.json
+          [ "$(python3 -c "import json;print(json.load(open('owner.json'))['owner'])")" = cloud ] || { echo "Mac took the vault back — not overwriting"; exit 0; }
+          $S3 sync "$DATA/media/" "$BUCKET/media/" --delete
+          $S3 cp ../state-out.db "$BUCKET/state/vault.db"
+          $S3 cp ../state-out.db "$BUCKET/backups/vault-$(date -u +%Y-%m-%dT%H-%M-%SZ).db"
+          $S3 ls "$BUCKET/backups/" | awk '{print $4}' | grep '^vault-' | sort -r | tail -n +15 | xargs -r -I{} $S3 rm "$BUCKET/backups/{}"   # keep 14
+
+      - name: Clear run marker
+        if: always() && steps.owner.outputs.go == 'yes'
+        run: $S3 rm "$BUCKET/state/running.json" || true

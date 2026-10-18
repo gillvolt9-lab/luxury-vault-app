@@ -55,7 +55,7 @@ export async function evaluateAcceptance(id: string) {
   const allDone = stages.every(s => s.status === 'done');
   const failed = stages.find(s => s.status === 'failed');
   const checks = {
-    serverRole: ROLE !== 'all', allStagesDone: allDone, qcPassed: qcOk, artifactsOnDisk: onDisk.length >= 2 && onDisk.every(f => f.exists),
+    serverRole: ROLE !== 'all' || stages.every(s => !!s.worker && !isMacWorker(s.worker)), allStagesDone: allDone, qcPassed: qcOk, artifactsOnDisk: onDisk.length >= 2 && onDisk.every(f => f.exists),
     stored: Array.isArray(stored) || stored === 'not configured', scheduled: !!st.slot, noMacWorkerActivity: !macWorkers.length && !macJobs.length,
   };
   const verdict = failed ? 'FAILED' : !allDone || !st.acceptance.scheduledAt && qcOk && !st.slot ? 'RUNNING'

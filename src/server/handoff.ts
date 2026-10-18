@@ -1,0 +1,73 @@
+// Mac ⇄ cloud handoff. Exactly one side owns the vault at a time: the Mac hands a verified snapshot to object storage
+// and stops scheduling; scheduled cloud runs (GitHub Actions) then work on it; "take back" downloads the cloud's latest
+// state, checks it, and restores it on next launch. The bucket layout is shared with .github/workflows/cloud-run.yml.
+import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { kv, events, backup, scheduleRestore, DATA_DIR } from './db';
+import { storageConfig, putObject, getObject, headObject, S3Config } from './objstore';
+import { LOCAL_WORKER } from './runner';
+
+export const STATE_KEY = 'state/vault.db', OWNER_KEY = 'state/owner.json', RUNNING_KEY = 'state/running.json';
+const RUN_FRESH_MS = 75 * 60_000; // longer than one cloud run's budget + setup
+
+const need = (): S3Config => { const c = storageConfig(); if (!c) throw Object.assign(new Error('Object storage is not configured (Cloud → Storage)'), { status: 400 }); return c; };
+const readJson = async (cfg: S3Config, key: string) => (await headObject(cfg, key)) ? JSON.parse((await getObject(cfg, key)).toString()) : null;
+
+/** Rejects a file that is not a healthy Luxury Vault database (truncated download, wrong object, corruption). */
+export function verifyVault(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const ok = (db.prepare('PRAGMA integrity_check').get() as any)?.integrity_check;
+    if (ok !== 'ok') throw new Error(`State failed integrity check: ${ok}`);
+    const stories = (db.prepare(`SELECT COUNT(*) n FROM docs WHERE kind='story'`).get() as any).n as number;
+    return { stories };
+  } finally { db.close(); }
+}
+
+export async function handoffStatus() {
+  const local = kv.get('vault_owner', null as any) || { owner: 'mac' };
+  const cfg = storageConfig();
+  if (!cfg) return { local, storage: false };
+  const [remote, running, state] = await Promise.all([readJson(cfg, OWNER_KEY), readJson(cfg, RUNNING_KEY), headObject(cfg, STATE_KEY)]);
+  const runActive = !!running && Date.now() - Date.parse(running.startedAt) < RUN_FRESH_MS;
+  return { local, storage: true, remote, running: runActive ? running : null, state };
+}
+
+export async function handOff(to: 'cloud' | 'mac', opts: { acceptance?: boolean } = {}) {
+  const cfg = need();
+  const dir = path.join(DATA_DIR, 'backups'); mkdirSync(dir, { recursive: true });
+  if (to === 'cloud') {
+    const rec = { owner: 'cloud', at: new Date().toISOString(), by: LOCAL_WORKER };
+    // Ownership flips first so this Mac can't claim the acceptance job that is queued for the cloud.
+    kv.set('vault_owner', rec);
+    const prev = kv.get('vault_owner', null as any);
+    let run = null;
+    try { run = opts.acceptance ? (await import('./acceptance')).startAcceptance() : null; } catch (e) { kv.set('vault_owner', prev || { owner: 'mac' }); throw e; }
+    const file = path.join(dir, `handoff-${Date.now()}.db`);
+    backup(file);
+    const { stories } = verifyVault(file);
+    const data = readFileSync(file);
+    await putObject(cfg, STATE_KEY, data, 'application/vnd.sqlite3', { sha256: createHash('sha256').update(data).digest('hex') });
+    rmSync(file, { force: true });
+    await putObject(cfg, OWNER_KEY, Buffer.from(JSON.stringify(rec)), 'application/json');
+    events.log('info', 'cloud', `Vault handed to the cloud (${stories} stories, ${data.length} bytes). This Mac stops scheduling and claiming jobs.`);
+    return { owner: 'cloud', stories, bytes: data.length, acceptance: run };
+  }
+  const st = await handoffStatus();
+  if (st.running) throw Object.assign(new Error(`A cloud run started at ${st.running.startedAt} is still working — take back after it finishes`), { status: 409 });
+  if (!st.state) throw Object.assign(new Error('No cloud state found to take back'), { status: 404 });
+  const file = path.join(dir, `cloud-state-${Date.now()}.db`);
+  writeFileSync(file, await getObject(cfg, STATE_KEY));
+  const { stories } = verifyVault(file);
+  const rec = { owner: 'mac', at: new Date().toISOString(), by: LOCAL_WORKER };
+  await putObject(cfg, OWNER_KEY, Buffer.from(JSON.stringify(rec)), 'application/json');
+  // The cloud copy still says 'cloud' (it was snapshotted after the flip): record the Mac as owner inside it before restoring.
+  const db = new DatabaseSync(file);
+  try { db.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)').run('vault_owner', JSON.stringify(rec)); } finally { db.close(); }
+  scheduleRestore(file);
+  kv.set('vault_owner', rec);
+  events.log('info', 'cloud', `Vault taken back from the cloud (${stories} stories); applied on next launch. Cloud runs now skip.`);
+  return { owner: 'mac', stories, note: 'Quit and reopen Luxury Vault to load the cloud state. Your previous database is kept as a pre-restore backup.' };
+}

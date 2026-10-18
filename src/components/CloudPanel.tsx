@@ -54,6 +54,7 @@ export function CloudPanel({ onChange }: { onChange: () => void }) {
         <div><div className="label mb-1">Workers</div>{d.workers.map((w: any) => <div key={w.id} className="flex items-center gap-2 text-[12px] py-0.5"><Badge tone={w.status === 'offline' ? 'bad' : w.status === 'busy' ? 'info' : 'ok'}>{w.status}</Badge><span className="flex-1 truncate">{w.name || w.id}</span><span className="text-ink-3">{w.location} · {fmt.ago(w.lastSeen)}</span></div>)}{!d.workers.length && <div className="text-[12px] text-ink-3">No workers have reported yet.</div>}</div>
         <div><div className="label mb-1">Queued & running jobs</div>{d.jobs.length ? d.jobs.slice(0, 10).map((j: any) => <div key={j.id} className="flex items-center gap-2 text-[12px] py-0.5"><Badge tone={j.status === 'running' ? 'info' : 'muted'}>{j.status}</Badge><span>{j.kind}</span><span className="text-ink-3 truncate">{j.worker ? `on ${j.worker}` : 'waiting for a worker'}{j.attempts > 1 ? ` · attempt ${j.attempts}` : ''}</span></div>) : <div className="text-[12px] text-ink-3">Queue is empty.</div>}</div>
       </div>
+      <Handoff />
       <Acceptance role={d.role} />
       {c.mode === 'hybrid' && !d.coordinatorTest?.ok && <div className="mt-3"><Notice tone="warn">Hybrid mode is selected but the coordinator has not passed a connectivity test — this Mac is not doing any cloud work yet.</Notice></div>}
     </Card>
@@ -63,6 +64,23 @@ export function CloudPanel({ onChange }: { onChange: () => void }) {
 function CommitInput({ value, placeholder, onCommit }: { value: string; placeholder?: string; onCommit: (v: string) => void }) {
   const [v, setV] = useState(value || '');
   return <input className="input" value={v} placeholder={placeholder} onChange={e => setV(e.target.value)} onBlur={() => v !== (value || '') && onCommit(v.trim())} onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />;
+}
+
+/** Mac ⇄ cloud handoff: one side owns the vault at a time (scheduled GitHub Actions runs work it while the Mac is off). */
+function Handoff() {
+  const q = useApi<any>('/api/cloud/handoff', 30000);
+  const d = q.data, cloud = d?.local?.owner === 'cloud';
+  return (
+    <div className="mt-4 pt-3 border-t border-line">
+      <div className="flex items-center gap-3 mb-1"><div className="label">Run in the cloud while this Mac is off</div>
+        <Badge tone={cloud ? 'info' : 'muted'}>{cloud ? 'Cloud owns the vault' : 'This Mac owns the vault'}</Badge>
+        {d?.storage && (cloud
+          ? <ActionButton size="sm" disabled={!!d.running} action={() => api('/api/cloud/handoff', { body: { to: 'mac' } })} success="Taken back — quit and reopen Luxury Vault to load the cloud's work" onDone={q.reload}>Take back to this Mac</ActionButton>
+          : <ActionButton size="sm" action={() => api('/api/cloud/handoff', { body: { to: 'cloud' } })} success="Handed to the cloud — this Mac stops scheduling" onDone={q.reload}>Hand off to cloud</ActionButton>)}
+        {d?.storage && !cloud && <ActionButton size="sm" variant="ghost" action={() => api('/api/cloud/handoff', { body: { to: 'cloud', acceptance: true } })} success="Acceptance run handed to the cloud — shut your Mac down; the next cloud run produces it" onDone={q.reload}>Hand off + start acceptance run</ActionButton>}</div>
+      <div className="text-[11.5px] text-ink-3">{!d ? 'Checking…' : !d.storage ? 'Configure and test object storage first.' : d.running ? `A cloud run is working now (started ${fmt.ago(d.running.startedAt)}).` : cloud ? 'This Mac neither schedules nor claims jobs. Edits made here before taking back will be replaced by the cloud state.' : 'Hand off uploads a verified snapshot; the cloud runs every 3 hours.'}</div>
+    </div>
+  );
 }
 
 const CHECK_LABEL: Record<string, string> = { serverRole: 'Ran on a cloud server', allStagesDone: 'All 7 stages completed', qcPassed: 'QC passed', artifactsOnDisk: 'Video, thumbnail, captions on disk', stored: 'Stored in object storage', scheduled: 'Scheduled into a slot (dry run)', noMacWorkerActivity: 'No Mac worker active during the run' };

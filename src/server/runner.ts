@@ -2,7 +2,7 @@
 // (running/paused/stopped) is enforced here, not just shown in the UI.
 import { execFile, spawn, ChildProcess } from 'node:child_process';
 import os from 'node:os';
-import { docs, jobs, events, Doc, Job, classify, JobError, redact } from './db';
+import { docs, jobs, events, kv, backup, Doc, Job, classify, JobError, redact } from './db';
 import { getSecret } from './secrets';
 import { getSettings, updateSettings } from './settings';
 import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript } from './pipeline';
@@ -100,6 +100,7 @@ export function afterStage(storyId: string, stage: Stage) {
 // ------------------------------------------------------------ tick
 let lastDiscover = 0;
 export async function tick() {
+  if (handedOff()) return;
   const s = getSettings().runner;
   const reaped = jobs.reapStale(5 * 60_000);
   if (reaped) events.log('warn', 'runner', `Requeued ${reaped} job(s) from unresponsive workers`);
@@ -311,7 +312,7 @@ export function startLoops() {
     setInterval(heartbeatLocal, 5_000);
     heartbeatLocal();
     setInterval(() => {
-      if (!getSettings().runner.useLocal) return;
+      if (!getSettings().runner.useLocal || handedOff()) return;
       for (const lane of ['light', 'heavy'] as const) {
         if (lanes[lane]) continue;
         const job = jobs.claim(LOCAL_WORKER, claimableKinds(lane === 'light' ? LIGHT : HEAVY), 'local');
@@ -323,7 +324,33 @@ export function startLoops() {
       }
     }, 2_000);
   }
+  if (BATCH) batchWatch();
   if (ROLE === 'all') setInterval(() => { hybridPoll().catch(e => events.log('warn', 'workers', `Hybrid worker: ${e.message}`)); }, 20_000);
+}
+
+// ------------------------------------------------------------ cloud batch (GitHub Actions) + Mac handoff
+/** LV_BATCH=1: a scheduled cloud run. It works the queue, then snapshots the vault to LV_STATE_OUT and exits when the
+ *  queue is idle or the time budget (LV_BATCH_MINUTES) is spent; interrupted jobs are recovered by the next run. */
+export const BATCH = process.env.LV_BATCH === '1';
+/** True on the Mac after the vault was handed to the cloud: the Mac then neither schedules nor claims jobs. */
+export const handedOff = () => !BATCH && kv.get('vault_owner', null as any)?.owner === 'cloud';
+function batchWatch() {
+  const started = Date.now(), budget = Math.max(5, Number(process.env.LV_BATCH_MINUTES) || 40) * 60_000;
+  let idleChecks = 0;
+  const finish = (why: string) => {
+    events.log('info', 'runner', `Cloud run finished: ${why}`);
+    if (process.env.LV_STATE_OUT) backup(process.env.LV_STATE_OUT);
+    console.log(`LV_BATCH_DONE ${why}`);
+    process.exit(0);
+  };
+  setInterval(() => {
+    if (Date.now() - started > budget) return finish('time budget reached (unfinished jobs resume next run)');
+    // Claimable queued jobs start within 2 s, so "nothing running for 45 s" means idle (jobs waiting on a retry delay,
+    // approval or the Mac don't keep the run — and its free minutes — alive).
+    const busy = jobs.list({ status: 'running', limit: 1 }).length;
+    idleChecks = busy || Date.now() - started < 60_000 ? 0 : idleChecks + 1;
+    if (idleChecks >= 3) finish('queue idle');
+  }, 15_000);
 }
 
 // ------------------------------------------------------------ hybrid: this Mac works for a remote coordinator

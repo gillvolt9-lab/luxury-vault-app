@@ -181,3 +181,30 @@ test('readiness reports live evidence and requires approval for deployment from 
   const storage = r.capabilities.find((c: any) => c.area === 'Storage');
   assert.ok(['partial', 'verified_remote'].includes(storage.state), 'storage verified only after a real round-trip');
 });
+
+test('Mac ⇄ cloud handoff (mock S3): verified snapshot uploaded, Mac stops scheduling, take-back blocked during a cloud run, restore scheduled', async () => {
+  const h = await import('../src/server/handoff');
+  const out = await h.handOff('cloud');
+  assert.equal(out.owner, 'cloud');
+  assert.equal(objects.get('state/vault.db')!.subarray(0, 15).toString(), 'SQLite format 3');
+  assert.equal(JSON.parse(objects.get('state/owner.json')!.toString()).owner, 'cloud');
+  assert.equal(m.handedOff(), true, 'the Mac no longer schedules or claims jobs');
+  objects.set('state/running.json', Buffer.from(JSON.stringify({ startedAt: new Date().toISOString() })));
+  await assert.rejects(h.handOff('mac'), /still working/);
+  objects.delete('state/running.json');
+  const back = await h.handOff('mac');
+  assert.equal(back.owner, 'mac'); assert.equal(m.handedOff(), false);
+  assert.equal(JSON.parse(objects.get('state/owner.json')!.toString()).owner, 'mac');
+  objects.set('state/vault.db', Buffer.from('not a database'));
+  await assert.rejects(h.handOff('mac'), /not a database|integrity|file is not/i, 'a corrupt cloud state is refused');
+  require('node:fs').rmSync(path.join(m.DATA_DIR, 'restore-pending'), { force: true });
+});
+
+test('cloud batch run (LV_BATCH): works the queue, writes a valid state snapshot and exits on idle', { timeout: 240_000 }, async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'lv-batch-')), out = path.join(dir, 'state-out.db');
+  const p = spawn(process.execPath, [SERVER], { env: { ...process.env, LV_BATCH: '1', LV_NO_LOOPS: '', LV_BATCH_MINUTES: '5', LV_STATE_OUT: out, LV_DATA_DIR: path.join(dir, 'data'), LV_PORT: '0', LV_UI_DIR: '/nonexistent', LV_WORKER_ID: 'cloud-test' }, stdio: ['ignore', 'pipe', 'ignore'] });
+  let log = ''; p.stdout!.on('data', d => { log += d; });
+  const code = await new Promise<number>(r => p.on('exit', c => r(c ?? -1)));
+  assert.equal(code, 0); assert.match(log, /LV_BATCH_DONE queue idle/);
+  assert.equal(require('node:fs').readFileSync(out).subarray(0, 15).toString(), 'SQLite format 3');
+});
