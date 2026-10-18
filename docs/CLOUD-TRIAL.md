@@ -3,6 +3,9 @@
 The cloud (GitHub Actions, free private-repo minutes) works the vault every 3 hours while it owns it. Publishing stays
 **dry run / Private**; every video needs its own approval; only free AI (Groq free plan) is reachable from the cloud.
 
+**Current trial:** launched 2026-10-18T20:13:42Z (app 0.8.4, branch `phase1-native-ui`), `LV_TRIAL_END=2026-11-17T20:13:37Z`.
+Scheduled runs: cron `17 */3 * * *` UTC (GitHub may delay or skip scheduled runs under load).
+
 ## Switches (GitHub → Settings → Secrets and variables → Actions → Variables)
 | Variable | Meaning |
 |---|---|
@@ -17,6 +20,7 @@ GitHub → Actions → cloud-run: each run logs `Lane`, `Trial active until …`
 The digest lists each video with signed 7-day links and an approval code `id@renderVersion`. To approve: GitHub →
 Actions → cloud-run → Run workflow → target **production**, approve: the codes you accept (space-separated). Each code
 approves exactly that video version; a changed video needs a new code. Approval never publishes while dry run is on.
+After `LV_TRIAL_END` manual production runs are refused too, so approvals after the trial are done on the Mac after take-back.
 
 ## Stop early / end of trial (safe order)
 1. Disable the workflow (GitHub → Actions → cloud-run → Disable workflow) — or set `LV_SCHEDULE` to `off`.
