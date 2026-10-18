@@ -31,13 +31,11 @@ export async function evaluateAcceptance(id: string) {
   const stages = STAGE_KINDS.map(k => { const j = js.filter(x => x.kind === k).sort((a, b) => (b.finished_at || '').localeCompare(a.finished_at || ''))[0]; return { stage: k, status: j?.status || 'pending', worker: j?.worker || null, finishedAt: j?.finished_at || null, error: j?.error || null }; });
   const qc = st.qc?.[0];
   const qcOk = !!qc?.verdict?.startsWith('PASS');
-  // Step: schedule (dry run — a slot is assigned; nothing uploads while publishing is dry-run / approval pending).
+  // Step: schedulable — a free slot exists for it. The test only *checks* this; it never assigns a slot, approves or
+  // uploads (scheduling stays an explicit owner action).
   const done = !!st.acceptance.finishedAt; // a finished run is only reported, never advanced (no late scheduling/uploads)
-  if (!done && qcOk && !st.slot && !st.acceptance.scheduledAt) {
-    const taken = new Set(docs.list('story').map(s => s.slot).filter(Boolean));
-    const slot = upcomingSlots(new Date(), 14).find(d => !taken.has(d.toISOString()));
-    if (slot) st = docs.put('story', { id, slot: slot.toISOString(), acceptance: { ...st.acceptance, scheduledAt: new Date().toISOString() } });
-  }
+  const taken = new Set(docs.list('story').map(s => s.slot).filter(Boolean));
+  const freeSlot = qcOk ? upcomingSlots(new Date(), 14).find(d => !taken.has(d.toISOString())) : undefined;
   // Step: store — artifacts on disk, plus object storage when configured (uploaded once).
   const files = [st.renders?.[0]?.file, st.package?.thumbnail, st.narrations?.[0]?.srt].filter(Boolean) as string[];
   const onDisk = files.map(f => ({ file: f, exists: existsSync(mediaPath(f)) }));
@@ -57,9 +55,9 @@ export async function evaluateAcceptance(id: string) {
   const failed = stages.find(s => s.status === 'failed');
   const checks = {
     serverRole: ROLE !== 'all' || stages.every(s => !!s.worker && !isMacWorker(s.worker)), allStagesDone: allDone, qcPassed: qcOk, artifactsOnDisk: onDisk.length >= 2 && onDisk.every(f => f.exists),
-    stored: Array.isArray(stored) || stored === 'not configured', scheduled: !!st.slot, noMacWorkerActivity: !macWorkers.length && !macJobs.length,
+    stored: Array.isArray(stored) || stored === 'not configured', scheduled: !!freeSlot, noMacWorkerActivity: !macWorkers.length && !macJobs.length,
   };
-  const verdict = done ? st.acceptance.verdict : failed ? 'FAILED' : !allDone || !st.acceptance.scheduledAt && qcOk && !st.slot ? 'RUNNING'
+  const verdict = done ? st.acceptance.verdict : failed ? 'FAILED' : !allDone ? 'RUNNING'
     : Object.values(checks).every(Boolean) ? 'PASS_MAC_OFF' : checks.serverRole ? 'COMPLETED_WITH_GAPS' : 'COMPLETED_ON_DESKTOP';
   const result = { id, title: st.title, startedAt: st.acceptance.startedAt, role: st.acceptance.role, verdict, checks, stages, qc: qc ? { verdict: qc.verdict, score: qc.score } : null, slot: st.slot || null, files: onDisk, stored, macWorkers, macJobs, publishingMode: getSettings().publishing.mode, evaluatedAt: new Date().toISOString() };
   if (verdict !== 'RUNNING' && !st.acceptance.finishedAt) { docs.put('story', { id, acceptance: { ...st.acceptance, finishedAt: new Date().toISOString(), verdict } }); events.log(verdict === 'PASS_MAC_OFF' ? 'success' : 'warn', 'acceptance', `Acceptance run ${verdict}`, id); }

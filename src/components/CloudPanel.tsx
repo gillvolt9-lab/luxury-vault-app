@@ -83,7 +83,7 @@ function Handoff() {
   );
 }
 
-const CHECK_LABEL: Record<string, string> = { serverRole: 'Ran on a cloud server', allStagesDone: 'All 7 stages completed', qcPassed: 'QC passed', artifactsOnDisk: 'Video, thumbnail, captions on disk', stored: 'Stored in object storage', scheduled: 'Scheduled into a slot (dry run)', noMacWorkerActivity: 'No Mac worker active during the run' };
+const CHECK_LABEL: Record<string, string> = { serverRole: 'Ran on a cloud server', allStagesDone: 'All 7 stages completed', qcPassed: 'QC passed', artifactsOnDisk: 'Video, thumbnail, captions on disk', stored: 'Stored in object storage', scheduled: 'A free slot exists (not assigned)', noMacWorkerActivity: 'No Mac worker active during the run' };
 function Acceptance({ role }: { role: string }) {
   const q = useApi<any[]>('/api/acceptance', 15000);
   const toast = useToast();

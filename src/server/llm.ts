@@ -54,6 +54,11 @@ const priceOf = (p: Provider, model: string) => (REGISTRY[p].prices as Record<st
 /** Relative cost per 1M tokens (in + out) for ordering; free = 0, unknown = Infinity (ranked last, never assumed free). */
 const costRank = (p: Provider) => billing(p) === 'free' ? 0 : (() => { const pr = priceOf(p, modelFor(p)); return pr ? pr[0] + pr[1] : Infinity; })();
 
+/** Free-only (default on): a cloud provider whose model is not confirmed free is never called — text, vision or test.
+ *  Returns the refusal reason, or null when the call is allowed. Fails closed: 'unknown' cost counts as not free. */
+export const freeOnlyBlock = (p: Provider): string | null =>
+  L().freeOnly !== false && REGISTRY[p].external && billing(p) !== 'free' ? `Free-only mode: ${billing(p) === 'paid' ? 'paid' : 'cost not confirmed free'} — blocked` : null;
+
 // ---------------------------------------------------------------- health: cooldowns after rate limits / repeated failures
 const cooldown = (p: Provider) => { const c = kv.get(`provider_cooldown_${p}`, null as any); return c && Date.parse(c.until) > Date.now() ? c : null; };
 function noteFailure(p: Provider, status: number | null, retryAfter: string | null) {
@@ -78,8 +83,7 @@ export function route(task: Task, storyId?: string): { chain: Provider[]; decisi
     const d = (reason: string, eligible = false) => decisions.push({ provider: p, eligible, reason });
     if (REGISTRY[p].external && l.externalKill) { d('Paid AI kill switch is on'); continue; }
     if (!enabled(p)) { d('Not enabled'); continue; }
-    // Free-only (default on): a cloud provider whose model is not confirmed free is never called, even as primary.
-    if (l.freeOnly !== false && REGISTRY[p].external && billing(p) !== 'free') { d(`Free-only mode: ${billing(p) === 'paid' ? 'paid' : 'cost not confirmed free'} — blocked`); continue; }
+    const fb = freeOnlyBlock(p); if (fb) { d(fb); continue; }
     if (REGISTRY[p].key && !providerKey(p)) { d('No API key saved'); continue; }
     if (!modelFor(p)) { d('No model selected'); continue; }
     if (PRIVATE_TASK[task] && REGISTRY[p].external && cfg(p).allowPrivate === false) { d('Not permitted to process private content'); continue; }
@@ -106,6 +110,7 @@ class HttpError extends JobError { constructor(msg: string, cls: any, public sta
 
 async function callOnce(p: Provider, messages: { role: string; content: string }[], opts: CallOpts, test = false): Promise<Result> {
   const def = REGISTRY[p] as Def, l = L();
+  const blocked = freeOnlyBlock(p); if (blocked) throw new JobError(`${def.name}: ${blocked}`, 'permanent'); // last line of defence
   const model = modelFor(p);
   const timeout = (l.timeoutSec || 180) * 1000;
   const t0 = Date.now();
@@ -202,6 +207,8 @@ export async function testProvider(p: Provider) {
     if (!out.configured) { out.credentials = 'missing'; throw new Error('No API key saved'); }
     try { out.models = await listModels(p); out.credentials = 'valid'; } catch (e: any) { out.credentials = /40[13]/.test(e.message) ? 'invalid' : 'unverified'; out.modelsError = redact(String(e.message)).slice(0, 200); if (out.credentials === 'invalid') throw e; }
     if (!out.model) throw new Error('Choose a model first');
+    // Never spend money to test: a provider that free-only mode blocks gets the (free) key check only.
+    const fb = freeOnlyBlock(p); if (fb) { out.inference = 'skipped'; out.ok = out.credentials === 'valid'; out.status = 'free_only_blocked'; out.note = `${fb}; credentials checked via the model list only (no paid request)`; out.latencyMs = Date.now() - t0; kv.set(`provider_health_${p}`, out); return out; }
     out.modelAvailable = out.models ? (out.models.includes(out.model) || out.models.includes(`models/${out.model}`)) : null;
     const r = await callOnce(p, [{ role: 'user', content: 'Reply with the single word OK.' }], { temperature: 0 }, true);
     if (r.usd) docs.put('spend', { provider: p, model: r.model, task: 'connection-test', usd: r.usd, tokens: (r.inTok || 0) + (r.outTok || 0), latencyMs: r.ms, ok: true });
@@ -264,6 +271,7 @@ export async function visionJson(p: Provider, prompt: string, jpegB64: string, s
   if (!def.vision || def.kind === 'ollama') throw new JobError(`${def.name} is not a cloud vision provider`, 'permanent');
   if (l.externalKill) throw new JobError('Paid AI kill switch is on — external providers are blocked', 'permanent');
   if (!enabled(p)) throw new JobError(`${def.name} is not enabled`, 'permanent');
+  const fb = freeOnlyBlock(p); if (fb) throw new JobError(`${def.name}: ${fb}`, 'permanent');
   if (cfg(p).allowPrivate === false) throw new JobError(`${def.name} is not permitted to process private content (unpublished video frames)`, 'permanent');
   if (billing(p) !== 'free' && monthSpend() >= s.runner.monthlyBudgetUsd) throw new JobError('Overall AI budget reached', 'permanent');
   const key = providerKey(p); if (!key) throw new JobError(`${def.name} has no API key saved`, 'auth');

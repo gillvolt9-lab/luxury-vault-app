@@ -103,6 +103,15 @@ export async function research(story: Doc, report: Report) {
   events.log('success', 'research', `Research: ${claims.length} claims from ${sources.length} sources (${claims.filter(c => c.review === 'pending').length} need review)`, story.id);
 }
 
+/** The narration analysis QC uses: the current script against the claims as reviewed right now, plus a record of
+ *  exactly which script version and claims were checked (stored in the QC report). */
+export function qcScriptAnalysis(story: Doc) {
+  const sc = currentScript(story);
+  const claims = story.research?.claims || [];
+  const verified = claims.filter((c: any) => ['approved', 'auto', 'corrected'].includes(c.review));
+  const analysis = sc ? analyzeScript(sc, { bannedPhrases: getSettings().brand.bannedPhrases, verifiedText: verifiedClaims(story).join(' ') }) : null;
+  return { analysis, evidence: { scriptVersion: story.scriptVersion ?? null, verifiedClaims: verified.map((c: any) => c.id), pendingClaims: claims.filter((c: any) => c.review === 'pending').map((c: any) => c.id), rejectedClaims: claims.filter((c: any) => c.review === 'rejected').map((c: any) => c.id) } };
+}
 export const verifiedClaims = (s: Doc) => (s.research?.claims || []).filter((c: any) => c.review === 'approved' || c.review === 'auto' || c.review === 'corrected').map((c: any) => c.correction || c.text);
 
 // ---------------------------------------------------------------- script
@@ -644,7 +653,7 @@ export async function qc(story: Doc, report: Report) {
   } else add('Subject', 'Visual subject check (AI)', 'skipped', 'Multimodal review disabled in settings');
   // Re-analyse the narration at QC time against the claims as reviewed *now* and the current brand rules — the analysis
   // stored with the script predates any research review, so it can't decide what is verified today. Same rules, fresh evidence.
-  const a = sc ? analyzeScript(sc, { bannedPhrases: getSettings().brand.bannedPhrases, verifiedText: verifiedClaims(story).join(' ') }) : null;
+  const { analysis: a, evidence } = qcScriptAnalysis(story);
   // Viewer-facing metadata gets the same evidence rule as the narration (URLs and credits excluded).
   const vNums = new Set(numbersIn(verifiedClaims(story).join(' ')));
   const pkgText = story.package ? [story.package.title, story.package.thumbText, story.package.description.split('\n').filter((l: string) => !/https?:\/\/|^•/.test(l)).join(' ')].join(' ') : '';
@@ -720,7 +729,7 @@ export async function qc(story: Doc, report: Report) {
   const score = Math.round(100 * checks.reduce((acc, c) => acc + (c.status === 'pass' ? c.weight : c.status === 'warn' ? c.weight * 0.5 : 0), 0) / maxScore);
   const critical = checks.filter(c => c.status === 'fail');
   const verdict = critical.length ? 'BLOCKED' : score >= s.runner.qcMinScore ? (checks.some(c => c.status === 'warn') ? 'PASS_WARNING' : 'PASS') : 'NEEDS_REVISION';
-  const rep = { at: new Date().toISOString(), renderVersion: r.version, verdict, score, checks, critical: critical.map(c => c.label) };
+  const rep = { at: new Date().toISOString(), renderVersion: r.version, verdict, score, checks, critical: critical.map(c => c.label), evidence };
   docs.put('story', { id: story.id, qc: [rep] });
   events.log(verdict.startsWith('PASS') ? 'success' : 'warn', 'qc', `QC ${verdict} (${score}/100) on render v${r.version}`, story.id);
 }
