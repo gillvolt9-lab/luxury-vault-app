@@ -40,6 +40,8 @@ jobs:
         run: |
           echo "Lane: $LANE  Bucket: $BUCKET"
           case "$LANE:$BUCKET" in selftest:*/selftest|vault:s3://${{ vars.S3_BUCKET }}) ;; *) echo "::error::lane/bucket mismatch — refusing to run"; exit 1;; esac
+          # Trial window: scheduled runs stop after LV_TRIAL_END (UTC date, inclusive). Manual runs are unaffected.
+          if [ "${{ github.event_name }}" = schedule ] && [ -n "${{ vars.LV_TRIAL_END }}" ] && [ "$(date -u +%F)" \> "${{ vars.LV_TRIAL_END }}" ]; then echo "Trial ended ${{ vars.LV_TRIAL_END }} — skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
           if [ "${{ github.event_name }}" = schedule ] && [ "${{ vars.LV_SCHEDULE }}" != on ]; then echo "Schedule is off (repository variable LV_SCHEDULE != on) — skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
           if ! $S3 cp "$BUCKET/state/owner.json" owner.json 2>/dev/null; then echo "No handoff yet — skipping."; echo "go=no" >> "$GITHUB_OUTPUT"; exit 0; fi
           owner=$(python3 -c "import json;print(json.load(open('owner.json'))['owner'])")
