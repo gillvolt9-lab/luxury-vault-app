@@ -112,7 +112,7 @@ jobs:
           $S3 sync "$DATA/media/" "$BUCKET/media/" --delete
           $S3 cp ../state-out.db "$BUCKET/state/vault.db"
           $S3 cp ../state-out.db "$BUCKET/backups/vault-$(date -u +%Y-%m-%dT%H-%M-%SZ).db"
-          $S3 ls "$BUCKET/backups/" | awk '{print $4}' | grep '^vault-' | sort -r | tail -n +15 | xargs -r -I{} $S3 rm "$BUCKET/backups/{}"   # keep 14
+          aws s3 --endpoint-url "${{ vars.S3_ENDPOINT }}" ls "$BUCKET/backups/" | awk '{print $4}' | grep '^vault-' | sort -r | tail -n +15 | xargs -r -I{} $S3 rm "$BUCKET/backups/{}"   # keep 14
 
       - name: Clear run marker
         if: always() && steps.owner.outputs.go == 'yes'
