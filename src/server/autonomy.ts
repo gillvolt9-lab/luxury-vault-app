@@ -61,6 +61,8 @@ export async function healthWatch() {
   const once = (key: string, title: string, msg: string) => { if (kv.get(`alert_${key}`, null as any)) return; kv.set(`alert_${key}`, { at: new Date().toISOString() }); notify(title, msg, 'onSystem'); events.log('warn', 'health', `${title}: ${msg}`); };
   const clear = (key: string) => kv.set(`alert_${key}`, null);
   for (const w of docs.list('worker')) {
+    // In a cloud batch run the Mac has handed the vault over: its worker being silent is expected, not an outage.
+    if (process.env.LV_BATCH === '1' && w.id.startsWith('local-')) continue;
     const down = Date.now() - Date.parse(w.lastSeen) > 5 * 60_000;
     if (down && w.status !== 'disabled') once(`worker_${w.id}`, 'Worker offline', `${w.name || w.id} has not reported for ${Math.round((Date.now() - Date.parse(w.lastSeen)) / 60_000)} min — its jobs will be re-queued by the lease timeout`);
     else if (!down) clear(`worker_${w.id}`);

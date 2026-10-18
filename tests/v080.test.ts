@@ -198,3 +198,10 @@ test('free-only mode (default) never routes to a paid or unconfirmed-cost cloud 
   assert.equal(m.billing('openrouter'), 'paid', 'an OpenRouter model without :free is paid whatever the label says');
   m.updateSettings({ llm: { freeOnly: false } });
 });
+
+test('brand voice: banned phrases match whole words only ("AI" is not found inside "air‑suspended")', async () => {
+  const { analyzeScript } = await import('../src/server/text');
+  const run = (t: string) => analyzeScript({ hook: 'Why?', sections: [{ narration: t }], ending: '' }, { bannedPhrases: ['Ai', 'game changer'], verifiedText: '' }).banned;
+  assert.deepEqual(run('An air‑suspended chassis, said the chair.'), []);
+  assert.deepEqual(run('Built by AI, a true Game Changer.'), ['Ai', 'game changer']);
+});

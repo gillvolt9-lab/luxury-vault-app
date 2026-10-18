@@ -86,7 +86,9 @@ export function analyzeScript(script: { hook: string; sections: { narration: str
   const runtimeSec = Math.round((words.length / wpm) * 60);
   const lower = ` ${full.toLowerCase()} `;
   const fillers = FILLERS.map(f => ({ word: f, count: (lower.match(new RegExp(`\\b${f}\\b`, 'g')) || []).length })).filter(f => f.count);
-  const banned = opts.bannedPhrases.filter(p => lower.includes(p.toLowerCase()));
+  // Whole words/phrases only: a banned "AI" must not match "air", "chair" or "said".
+  const esc = (x: string) => x.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const banned = opts.bannedPhrases.filter(p => p.trim() && new RegExp(`(?<![\\p{L}\\p{N}])${esc(p)}(?![\\p{L}\\p{N}])`, 'iu').test(full));
   const tri = new Map<string, number>();
   const w = words.map(x => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''));
   for (let i = 0; i + 2 < w.length; i++) { const k = w.slice(i, i + 3).join(' '); if (tokens(k).length >= 2) tri.set(k, (tri.get(k) || 0) + 1); }
