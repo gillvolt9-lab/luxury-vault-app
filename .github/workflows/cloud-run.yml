@@ -93,8 +93,8 @@ jobs:
           before=$(du -sk "$DATA/media" | cut -f1)
           aws s3 --endpoint-url "${{ vars.S3_ENDPOINT }}" sync "$BUCKET/media/" "$DATA/media/" --size-only --delete --no-progress > sync.log   # fails the run on error
           n=$(grep -c '^download:' sync.log || true)
-          after=$(du -sk "$DATA/media" | cut -f1)
-          echo "B2 media download: $n file(s), ~$(( (after-before) )) KB; local media $(du -sh "$DATA/media" | cut -f1) (was $((before/1024)) MB from cache); lane $LANE"
+          bytes=$(grep '^download:' sync.log | sed 's/.* to //' | xargs -r -d '\n' stat -c %s | awk '{s+=$1} END {print s+0}')
+          echo "B2 media download: $n file(s), $bytes bytes; local media $(du -sh "$DATA/media" | cut -f1) (was $((before/1024)) MB from cache); lane $LANE"
           echo "B2 state download: $(stat -c %s "$DATA/vault.db") bytes"
 
       - name: Work the queue (exits when idle or after 40 min)
