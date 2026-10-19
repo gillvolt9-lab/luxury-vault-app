@@ -25,6 +25,9 @@ export const DEFAULT_SETTINGS = {
     missedSlotPolicy: 'next_free_slot' as 'next_free_slot' | 'unschedule',
     // After this many failed jobs in a row: 'pause' stops the runner and alerts (work is kept); 'continue' skips the story.
     failurePolicy: 'pause' as 'pause' | 'continue', failureThreshold: 3,
+    // Production gates (before expensive work): narration must fit maxShortSec at the measured voice rate; at least
+    // minSubjectShare of narration time must have footage matched to the subject (exact/brand) before rendering.
+    maxShortSec: 60, minSubjectShare: 0.6,
     retentionDays: 30, retentionAuto: false, // owner turns automatic deletion on after reviewing the plan
   },
   goals: {

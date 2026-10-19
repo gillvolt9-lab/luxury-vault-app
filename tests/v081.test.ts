@@ -133,3 +133,19 @@ test('cloud fetch plan (scripts/b2_fetch.py): only active stories + their librar
   assert.match(ok.stdout, /3 file\(s\), 420 bytes needed; 1 already cached; 3 not needed/);
   void execFileSync;
 });
+
+test('production gates: footage below the subject-coverage threshold is blocked before render; length uses the measured voice rate', async () => {
+  const p = await import('../src/server/pipeline');
+  const sc = { hook: 'Why?', sections: [{ heading: 'A', narration: 'one two three' }, { heading: 'B', narration: 'four five six' }], ending: 'end' };
+  const st: any = { id: 'gate1', title: 'Rolex Datejust 41', research: { entity: 'Rolex Datejust 41' } };
+  const cands = [{ id: 'x', section: 0, subject: 'none', title: 'generic watch' }, { id: 'y', section: 1, subject: 'exact', title: 'Datejust 41' }];
+  const g1 = p.footageGate(st, sc, cands, { 0: 'x', 1: 'y' });
+  assert.equal(g1.ok, false); assert.equal(g1.share, 0.5); assert.match(g1.reason, /Scene 1 \(A\): only none-level match/);
+  const g2 = p.footageGate(st, sc, cands, { 0: null, 1: 'y' });
+  assert.match(g2.reason, /Scene 1 \(A\): no cleared footage/);
+  assert.equal(p.footageGate(st, sc, [...cands, { id: 'z', section: 0, subject: 'brand', title: 'Rolex' }], { 0: 'z', 1: 'y' }).ok, true);
+  // ~60 s limit: 150 words at 143 wpm ≈ 63 s + pauses → over; 120 words ≈ 50 s → fits.
+  const words = (n: number) => Array(n).fill('word').join(' ');
+  assert.ok(p.estimateNarrationSec({ hook: '', sections: [{ narration: words(150) }], ending: '' }, 143) > 60);
+  assert.ok(p.estimateNarrationSec({ hook: '', sections: [{ narration: words(120) }], ending: '' }, 143) < 60);
+});

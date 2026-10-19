@@ -115,6 +115,14 @@ export function qcScriptAnalysis(story: Doc) {
 export const verifiedClaims = (s: Doc) => (s.research?.claims || []).filter((c: any) => c.review === 'approved' || c.review === 'auto' || c.review === 'corrected').map((c: any) => c.correction || c.text);
 
 // ---------------------------------------------------------------- script
+/** Measured speaking rate of the configured voice (median of past narrations), so estimates match real audio. */
+export function measuredWpm(voiceName = 'am_adam') {
+  const w = docs.list('story').map(s => s.narrations?.[0]).filter((n: any) => n?.voice === voiceName && n.wpm > 60 && n.wpm < 260).map((n: any) => n.wpm).sort((a: number, b: number) => a - b);
+  return w.length >= 3 ? w[Math.floor(w.length / 2)] : 140;
+}
+/** Estimated narration seconds: words at the measured rate plus the pause Kokoro inserts between segments. */
+export const estimateNarrationSec = (sc: any, wpm = measuredWpm()) => +((narrationText(sc).split(/\s+/).filter(Boolean).length / wpm) * 60 + 0.18 * ((sc.sections?.length || 0) + 1)).toFixed(1);
+
 export async function script(story: Doc, report: Report) {
   const s = getSettings();
   const facts = verifiedClaims(story);
@@ -139,6 +147,22 @@ Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${
     analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
     events.log('info', 'script', `Self-correction pass ${attempt}: ${analysis.unsupportedNumbers.length ? `still unverified: ${analysis.unsupportedNumbers.join(', ')}` : 'all figures verified'}`, story.id);
   }
+  // Duration gate: fit the Short before any voice/footage/render work. Shorten by meaning (max 2 passes), never by
+  // speeding the voice up; if it still doesn't fit, stop here with the numbers.
+  const maxSec = s.runner.maxShortSec ?? 60, wpm = measuredWpm();
+  let est = estimateNarrationSec(out, wpm);
+  for (let attempt = 1; attempt <= 2 && est > maxSec; attempt++) {
+    const target = Math.floor(((maxSec - 0.18 * (out.sections.length + 1)) / 60) * wpm * 0.95);
+    report(85, `Shortening script (~${est}s > ${maxSec}s)`);
+    const shorter = await llmJson<any>(`Shorten this script JSON to at most ${target} words of narration in total (hook + sections + ending), keeping the same JSON structure, the strongest verified facts, the hook's meaning and the ending. Do not add any fact or number.\n${JSON.stringify({ title: out.title, thumbText: out.thumbText, hook: out.hook, hooks: out.hooks, sections: out.sections, ending: out.ending })}`, { task: 'script', storyId: story.id });
+    if (!shorter?.hook || !Array.isArray(shorter.sections) || !shorter.sections.length) break;
+    Object.assign(out, shorter);
+    analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
+    est = estimateNarrationSec(out, wpm);
+    events.log('info', 'script', `Shortening pass ${attempt}: ~${est}s at the measured ${wpm} wpm (limit ${maxSec}s)`, story.id);
+  }
+  analysis = { ...analysis, runtimeSec: Math.round(est) };
+  if (est > maxSec) throw new JobError(`Script too long: ~${est}s at the voice's measured ${wpm} wpm exceeds the ${maxSec}s limit after 2 shortening passes — edit the script or choose a narrower angle`, 'quality');
   const version = (story.scripts?.length || 0) + 1;
   docs.put('story', { id: story.id, scripts: [...(story.scripts || []), { version, at: new Date().toISOString(), author: 'ai', generatedBy: provenance(story.id, 'script'), ...out, analysis }], scriptVersion: version });
   events.log(analysis.issues.length ? 'warn' : 'success', 'script', `Script v${version}: ${analysis.words} words, ~${analysis.runtimeSec}s, ${analysis.issues.length} issue(s)`, story.id);
@@ -332,8 +356,33 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   const plan = scenePlan(story, sc, candidates, selection);
   docs.put('story', { id: story.id, footage: { at: new Date().toISOString(), scriptVersion: sc.version, entity, candidates, selection, missing, coverage: coverage_, scenePlan: plan, references, unavailable: [...new Set(unavailable)] } });
   const rejected = candidates.filter(c => c.rejected).length;
+  const gate = footageGate(story, sc, candidates, selection);
+  if (!gate.ok) {
+    events.log('error', 'footage', `Pre-render footage gate: ${gate.reason}`, story.id);
+    docs.put('story', { id: story.id, footage: { ...docs.get('story', story.id)!.footage, gate } });
+    throw new JobError(`Footage not good enough to render: ${gate.reason}`, 'quality');
+  }
   if (missing.length) events.log('warn', 'footage', `No cleared subject footage for ${missing.length}/${sc.sections.length} scene(s); ${rejected} candidate(s) rejected`, story.id);
   else events.log('success', 'footage', `${single ? `Scene ${onlySection! + 1} re-searched; s` : 'S'}ubject footage selected for all ${sc.sections.length} scenes (${rejected} unsuitable candidates rejected)`, story.id);
+}
+
+/** Pre-render gate: share of narration time whose selected footage is the actual subject (exact or brand-level). The
+ *  same measure QC uses afterwards, applied before rendering so a video of placeholders is never produced. */
+export function footageGate(story: Doc, sc: any, candidates: any[], selection: Record<number, string | null>) {
+  const min = getSettings().runner.minSubjectShare ?? 0.6;
+  const nar = story.narrations?.[0];
+  const times = nar ? sectionTimes(sc, nar) : null;
+  const scenes = sc.sections.map((sec: any, i: number) => {
+    const c = candidates.find(x => x.id === selection[i]);
+    const dur = times ? Math.max(0, times[i].end - times[i].start) : 1;
+    return { scene: i + 1, heading: sec.heading, seconds: +dur.toFixed(1), selected: c ? { id: c.id, title: c.title, subject: c.subject, source: c.source, license: c.license } : null, matched: !!c && ['exact', 'brand'].includes(c.subject) };
+  });
+  const total = scenes.reduce((a: number, x: any) => a + x.seconds, 0) || 1;
+  const share = +(scenes.filter((x: any) => x.matched).reduce((a: number, x: any) => a + x.seconds, 0) / total).toFixed(2);
+  const bad = scenes.filter((x: any) => !x.matched);
+  const ok = share >= min;
+  const reason = ok ? `${Math.round(share * 100)}% of narration has subject footage` : `only ${Math.round(share * 100)}% of narration has footage of “${story.footage?.entity || story.research?.entity || story.title}” (need ${Math.round(min * 100)}%). ${bad.map((x: any) => `Scene ${x.scene} (${x.heading}): ${x.selected ? `only ${x.selected.subject}-level match “${String(x.selected.title).slice(0, 50)}”` : 'no cleared footage'}`).join('; ')}`;
+  return { ok, share, min, scenes, reason, at: new Date().toISOString() };
 }
 
 /** Map every narration section to its visual requirement, timing, ranked options, license and confidence. */
