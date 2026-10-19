@@ -9,7 +9,7 @@ import { llmJson, provenance, visionJson, modelFor, Provider } from './llm';
 import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download } from './sources';
 import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit';
 import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
-import { tokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore, silenceCuts } from './text';
+import { tokens, subjectTokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore, silenceCuts } from './text';
 import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter, mixGraph, peakDb } from './media';
 
 // Package (thumbnail + metadata) runs before QC so the final gate can verify every deliverable.
@@ -269,8 +269,15 @@ export async function registerAsset(file: string, meta: Record<string, any>) {
 
 /** Score a candidate against the story subject and scene query; returns relevance and a subject class. */
 export function matchSubject(entity: string, query: string, text: string) {
-  const entityCov = coverage(entity, text), queryCov = coverage(query, text);
-  const subject = entityCov >= 0.75 ? 'exact' : entityCov >= 0.34 ? 'brand' : queryCov >= 0.5 ? 'related' : 'none';
+  // Subject words keep short model codes ("GR GT", "M3", "41"): dropping them made any "Toyota …" title an exact match
+  // for "Toyota GR GT". Exact needs the distinctive words; the brand word alone is brand-level at most.
+  const ent = subjectTokens(entity), hay = new Set(subjectTokens(text));
+  const entityCov = ent.length ? ent.filter(t => hay.has(t)).length / ent.length : 0, queryCov = coverage(query, text);
+  const brandOnly = ent.length > 1 && hay.has(ent[0]) && !ent.slice(1).some(t => hay.has(t));
+  // Model codes (short words, words with digits: "S", "GR", "41") identify the exact subject and must all be present.
+  const codes = ent.slice(1).filter(t => t.length <= 3 || /\d/.test(t));
+  const exact = !brandOnly && entityCov >= 0.6 && codes.every(t => hay.has(t));
+  const subject = exact ? 'exact' : entityCov >= 0.34 || (ent.length > 0 && hay.has(ent[0])) ? 'brand' : queryCov >= 0.5 ? 'related' : 'none';
   return { relevance: +(0.65 * entityCov + 0.35 * queryCov).toFixed(2), subject, entityCov: +entityCov.toFixed(2), queryCov: +queryCov.toFixed(2) };
 }
 
@@ -378,10 +385,13 @@ export function footageGate(story: Doc, sc: any, candidates: any[], selection: R
     return { scene: i + 1, heading: sec.heading, seconds: +dur.toFixed(1), selected: c ? { id: c.id, title: c.title, subject: c.subject, source: c.source, license: c.license } : null, matched: !!c && ['exact', 'brand'].includes(c.subject) };
   });
   const total = scenes.reduce((a: number, x: any) => a + x.seconds, 0) || 1;
-  const share = +(scenes.filter((x: any) => x.matched).reduce((a: number, x: any) => a + x.seconds, 0) / total).toFixed(2);
-  const bad = scenes.filter((x: any) => !x.matched);
+  // Exact subject footage counts fully; brand-level (same maker, different model/place) counts half — a Toyota Mirai
+  // part is not footage of a Toyota GR GT.
+  const weight = (x: any) => x.selected?.subject === 'exact' ? 1 : x.selected?.subject === 'brand' ? 0.5 : 0;
+  const share = +(scenes.reduce((a: number, x: any) => a + x.seconds * weight(x), 0) / total).toFixed(2);
+  const bad = scenes.filter((x: any) => weight(x) < 1);
   const ok = share >= min;
-  const reason = ok ? `${Math.round(share * 100)}% of narration has subject footage` : `only ${Math.round(share * 100)}% of narration has footage of “${story.footage?.entity || story.research?.entity || story.title}” (need ${Math.round(min * 100)}%). ${bad.map((x: any) => `Scene ${x.scene} (${x.heading}): ${x.selected ? `only ${x.selected.subject}-level match “${String(x.selected.title).slice(0, 50)}”` : 'no cleared footage'}`).join('; ')}`;
+  const reason = ok ? `${Math.round(share * 100)}% of narration has subject footage` : `only ${Math.round(share * 100)}% of narration has footage of “${story.footage?.entity || story.research?.entity || story.title}” (need ${Math.round(min * 100)}%). ${bad.map((x: any) => `Scene ${x.scene} (${x.heading}): ${x.selected ? `${x.selected.subject === 'brand' ? 'brand-level only (counts half)' : `only ${x.selected.subject}-level match`} “${String(x.selected.title).slice(0, 50)}”` : 'no cleared footage'}`).join('; ')}`;
   return { ok, share, min, scenes, reason, at: new Date().toISOString() };
 }
 

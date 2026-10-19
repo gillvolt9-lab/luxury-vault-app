@@ -2,7 +2,10 @@
 
 const STOP = new Set('a an the and or but of in on at to for with from by as is are was were be been it its this that these those how why what who which their his her they we you your our new into over after than more most about inside world worlds best top just will can has have had'.split(' '));
 
-export const tokens = (s: string) => (s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, ' ').match(/[\p{L}\p{N}]+/gu) || []).filter(w => w.length > 2 && !STOP.has(w));
+export const tokens = (s: string) => (s.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').match(/[\p{L}\p{N}]+/gu) || []).filter(w => w.length > 2 && !STOP.has(w));
+
+/** Like tokens() but keeps 2-character words (model codes such as GR, GT, M3, 41) — used for subject matching. */
+export const subjectTokens = (s: string) => [...new Set((s.toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/['’]s\b/g, '').replace(/[^\p{L}\p{N}\s]/gu, ' ').match(/[\p{L}\p{N}]+/gu) || []).filter(w => (w.length > 1 || /^[a-z0-9]$/.test(w)) && w !== 'a' && !STOP.has(w)))];
 
 export function jaccard(a: string, b: string) {
   const A = new Set(tokens(a)), B = new Set(tokens(b));
@@ -147,7 +150,7 @@ export function titleScore(title: string, entity: string) {
 // ---------------------------------------------------------------- word-timed captions
 export type TimedWord = { word: string; start: number; end: number };
 export type Cue = { start: number; end: number; text: string; highlight?: string | null; words: number };
-const norm = (w: string) => wordsToDigits(w).toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]/gu, '');
+const norm = (w: string) => wordsToDigits(w).toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]/gu, '');
 
 /** Map each script word to a time using the TTS word timestamps (LCS alignment on normalized tokens).
  *  Unmatched words (respellings, symbols) are interpolated between their matched neighbours. */

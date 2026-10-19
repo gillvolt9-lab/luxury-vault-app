@@ -149,3 +149,22 @@ test('production gates: footage below the subject-coverage threshold is blocked 
   assert.ok(p.estimateNarrationSec({ hook: '', sections: [{ narration: words(150) }], ending: '' }, 143) > 60);
   assert.ok(p.estimateNarrationSec({ hook: '', sections: [{ narration: words(120) }], ending: '' }, 143) < 60);
 });
+
+test('subject matching keeps model codes: a Toyota Mirai / Land Cruiser is not an exact match for "Toyota GR GT" (dd1f4813 regression)', async () => {
+  const p = await import('../src/server/pipeline');
+  const m1 = p.matchSubject('Toyota GR GT', 'GR GT front', 'Toyota Mirai H2O Ablassung vp9');
+  assert.notEqual(m1.subject, 'exact'); assert.equal(m1.subject, 'brand');
+  assert.notEqual(p.matchSubject('Toyota GR GT', 'x', 'Toyota ER Classic LC21, převod pohonu').subject, 'exact');
+  assert.equal(p.matchSubject('Toyota GR GT', 'x', 'Toyota GR GT prototype at Tokyo Auto Salon').subject, 'exact');
+  assert.notEqual(p.matchSubject('Rolex Datejust 41', 'x', 'Rolex Submariner 2020').subject, 'exact');
+  assert.equal(p.matchSubject('Rolex Datejust 41', 'x', 'Rolex Datejust 41 steel dial').subject, 'exact');
+  assert.equal(p.matchSubject('Pandora Vietnam factory', 'x', 'generic jewellery workshop').subject === 'exact', false);
+});
+
+test('subject matching: model letters matter (Mission E ≠ Mission S), places match on distinctive words (George V)', async () => {
+  const p = await import('../src/server/pipeline');
+  assert.notEqual(p.matchSubject('Porsche Mission S concept', 'x', 'Porsche Mission E concept IAA 2015').subject, 'exact');
+  assert.equal(p.matchSubject('Porsche Mission S concept', 'x', 'Porsche Mission S concept rear').subject, 'exact');
+  assert.equal(p.matchSubject('Four Seasons Hotel George V, Paris', 'x', 'Hôtel George V Paris facade').subject, 'exact');
+  assert.equal(p.matchSubject("Porsche's Mission S", 'x', 'Porsche Mission S').subject, 'exact');
+});
