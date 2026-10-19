@@ -88,7 +88,7 @@ export function afterStage(storyId: string, stage: Stage) {
   const story = docs.get('story', storyId)!;
   if (stage === 'qc') {
     const rep = story.qc?.[0];
-    if (rep && !rep.verdict.startsWith('PASS')) { blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`); return; }
+    if (rep && !rep.verdict.startsWith('PASS')) { blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.reviewReason || rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`); return; }
     // QC is the final production gate: only now can a story become reviewable or auto-approved.
     const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore;
     docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString(), renderVersion: story.renders?.[0]?.version } } : {}) });

@@ -168,3 +168,28 @@ test('subject matching: model letters matter (Mission E ≠ Mission S), places m
   assert.equal(p.matchSubject('Four Seasons Hotel George V, Paris', 'x', 'Hôtel George V Paris facade').subject, 'exact');
   assert.equal(p.matchSubject("Porsche's Mission S", 'x', 'Porsche Mission S').subject, 'exact');
 });
+
+test('QC reviewers: independent, text-only, recorded; failures and malformed answers never produce a pass', async () => {
+  const rv = await import('../src/server/reviewers');
+  const st = m.getSettings ? m : { ...(await import('../src/server/settings')) };
+  st.updateSettings({ qc: { textReviewers: ['groq', 'ollama'] } });
+  const story: any = { id: 'rv-qc', title: 'Test', research: { entity: 'Rolex Datejust 41', claims: [{ review: 'approved', text: 'It has a 41 mm case.' }, { review: 'pending', text: 'Introduced in 1903.' }] } };
+  const sc = { hook: 'Why?', sections: [{ heading: 'Case', narration: 'Introduced in 1903.' }], ending: 'Bye' };
+  const seen: string[] = [];
+  const ask = async (prompt: string, o: any) => { seen.push(o.provider); assert.match(prompt, /\[pending\] Introduced in 1903/); assert.match(prompt, /TEXT ONLY/);
+    if (o.provider === 'groq') return { verdict: 'pass', findings: [{ severity: 'critical', area: 'factual', detail: '1903 is unverified', scene: 1 }] };
+    throw new Error('timeout after 180s'); };
+  const reviews = await rv.runTextReviews(story, sc, [{ status: 'warn', label: 'Visual variety', finding: '2 shots' }], ask);
+  assert.deepEqual(seen, ['groq', 'ollama'], 'each selected reviewer asked once, by name');
+  assert.equal(reviews[0].verdict, 'block', 'a critical finding upgrades "pass" to block');
+  assert.equal(reviews[1].status, 'failed'); assert.match(reviews[1].error!, /timeout/);
+  assert.ok(reviews.every(r => /No video or frames/.test(r.input)), 'records that reviewers did not see the video');
+  assert.equal(rv.applyReviews('PASS', reviews).verdict, 'REVIEW_REQUIRED');
+  assert.equal(rv.applyReviews('BLOCKED', [{ ...reviews[0], verdict: 'pass', findings: [] }]).verdict, 'BLOCKED', 'reviewers can never pass a blocked video');
+  assert.equal(rv.applyReviews('PASS', [reviews[1]]).verdict, 'PASS_WARNING', 'failed reviewer → warning (default)');
+  assert.equal(rv.applyReviews('PASS', [reviews[1]], 'review').verdict, 'REVIEW_REQUIRED', 'failed reviewer → human review when configured');
+  const bad = await rv.runTextReviews(story, sc, [], async () => ({ verdict: 'great' }), ['groq']);
+  assert.equal(bad[0].status, 'failed'); assert.match(bad[0].error!, /Malformed/);
+  assert.throws(() => st.updateSettings({ qc: { textReviewers: ['groq', 'gemini', 'ollama', 'openai'] } }), /up to 3/);
+  st.updateSettings({ qc: { textReviewers: [] } });
+});

@@ -394,6 +394,18 @@ app.patch('/api/stories/:id/edit', h(req => {
 app.post('/api/acceptance', h(req => startAcceptance(req.body?.title)));
 app.get('/api/acceptance', h(() => acceptanceRuns()));
 // ---- Autonomous Mode
+app.get('/api/qc/reviewers', h(() => import('./reviewers').then(m => m.reviewerOptions())));
+// Small, real test review (text only, ~1 request) to confirm the provider answers in the required format.
+app.post('/api/qc/reviewers/:id/test', h(async req => {
+  const m = await import('./reviewers');
+  const id = P(req, 'id');
+  const fake: any = { id: '_reviewer_test', title: 'Test', research: { entity: 'Rolex Datejust 41', claims: [{ review: 'approved', text: 'The Rolex Datejust 41 has a 41 mm case.' }] } };
+  const sc = { hook: 'What makes the Datejust 41 a classic?', sections: [{ heading: 'Case', narration: 'Its 41 mm case was introduced in 1903.' }], ending: 'Follow for more.' };
+  const prev = (getSettings().qc as any).textReviewers;
+  if (!m.reviewerOptions().some((o: any) => o.id === id)) throw Object.assign(new Error('Unknown provider'), { status: 404 });
+  const [rev] = await m.runTextReviews(fake, sc, [], (pr: string, o: any) => import('./llm').then(l => l.llmJson(pr, { ...o, storyId: undefined })), [id]);
+  return { ...rev, provider: id, note: 'Test script contains one unsupported date (1903) — a good reviewer flags it.', selectedReviewers: prev };
+}));
 app.get('/api/autonomy', h(() => autonomyChecklist()));
 app.post('/api/autonomy', h(req => { const { enabled, approval } = req.body; if (typeof enabled !== 'boolean') throw new Error('enabled (true/false) required'); if (approval && !['manual', 'auto_on_pass'].includes(approval)) throw new Error('approval must be manual or auto_on_pass'); return setAutonomy(enabled, approval); }));
 app.get('/api/audit', h(req => events.list({ limit: Math.min(500, Number(req.query.limit) || 200) }).filter(e => ['settings', 'autonomy', 'ops', 'publish', 'ai', 'health', 'storage', 'editorial'].includes(e.scope) || /publish|upload|Kill switch|budget/i.test(e.message))));

@@ -70,13 +70,14 @@ function noteFailure(p: Provider, status: number | null, retryAfter: string | nu
 // ---------------------------------------------------------------- routing
 export type Decision = { provider: Provider; eligible: boolean; reason: string };
 /** Candidate order for a task, with a reason for every provider that was considered. */
-export function route(task: Task, storyId?: string): { chain: Provider[]; decisions: Decision[]; strategy: string } {
+export function route(task: Task, storyId?: string, only?: Provider): { chain: Provider[]; decisions: Decision[]; strategy: string } {
   const l = L(), s = getSettings();
   const r = l.routing?.[task] || {};
   const legacyFirst: Provider = l.routes?.[task] && l.routes[task] !== 'default' ? l.routes[task] : l.provider;
   const primary: Provider = r.primary && r.primary !== 'auto' ? r.primary : legacyFirst;
   const strategy: string = r.strategy || 'preferred';
-  const order: Provider[] = [primary, ...((r.fallbacks as Provider[]) || []), ...(l.fallback ? PROVIDERS : [])].filter((p, i, a) => REGISTRY[p] && a.indexOf(p) === i);
+  // `only`: a caller (e.g. a selected QC reviewer) asks for one specific provider — same gates, never a substitute.
+  const order: Provider[] = (only ? [only] : [primary, ...((r.fallbacks as Provider[]) || []), ...(l.fallback ? PROVIDERS : [])]).filter((p, i, a) => REGISTRY[p] && a.indexOf(p) === i);
   const decisions: Decision[] = [];
   const primaryPaid = billing(primary) !== 'free';
   for (const p of order) {
@@ -93,7 +94,7 @@ export function route(task: Task, storyId?: string): { chain: Provider[]; decisi
     if (billing(p) !== 'free' && REGISTRY[p].external && monthSpend() >= s.runner.monthlyBudgetUsd) { d(`Overall AI budget $${s.runner.monthlyBudgetUsd} reached`); continue; }
     if (billing(p) !== 'free' && REGISTRY[p].external && storyId && storySpend(storyId) >= s.runner.perVideoBudgetUsd) { d(`Per-video budget $${s.runner.perVideoBudgetUsd} reached`); continue; }
     // Never silently move from a free primary to a paid (or unknown-cost) fallback.
-    if (p !== primary && !primaryPaid && billing(p) !== 'free' && !l.allowPaidFallback) { d('Paid fallback not allowed (primary is free)'); continue; }
+    if (!only && p !== primary && !primaryPaid && billing(p) !== 'free' && !l.allowPaidFallback) { d('Paid fallback not allowed (primary is free)'); continue; }
     d(p === primary ? 'Primary' : 'Fallback', true);
   }
   let chain = decisions.filter(x => x.eligible).map(x => x.provider);
@@ -104,7 +105,7 @@ export function route(task: Task, storyId?: string): { chain: Provider[]; decisi
 export const chainFor = (task: Task) => route(task).chain;
 
 // ---------------------------------------------------------------- adapters
-type CallOpts = { json?: boolean; system?: string; storyId?: string; temperature?: number; task?: Task };
+type CallOpts = { json?: boolean; system?: string; storyId?: string; temperature?: number; task?: Task; provider?: Provider };
 type Result = { text: string; model: string; inTok: number | null; outTok: number | null; usd: number | null; ms: number };
 class HttpError extends JobError { constructor(msg: string, cls: any, public status: number, public retryAfter: string | null) { super(msg, cls); } }
 
@@ -153,7 +154,7 @@ export async function llm(prompt: string, opts: CallOpts = {}): Promise<string> 
   const l = L();
   const task = opts.task || 'script';
   const messages = [...(opts.system ? [{ role: 'system', content: opts.system }] : []), { role: 'user', content: prompt }];
-  const plan = route(task, opts.storyId);
+  const plan = route(task, opts.storyId, opts.provider);
   const routeNote = plan.decisions.map(d => `${d.provider}: ${d.reason}`).join('; ');
   if (!plan.chain.length) {
     const msg = `No eligible AI provider for ${task} — ${routeNote}`;

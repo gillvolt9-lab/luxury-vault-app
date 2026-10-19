@@ -8,6 +8,7 @@ import { getSettings } from './settings';
 import { llmJson, provenance, visionJson, modelFor, Provider } from './llm';
 import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download } from './sources';
 import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit';
+import { runTextReviews, applyReviews } from './reviewers';
 import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
 import { tokens, subjectTokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore, silenceCuts } from './text';
 import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter, mixGraph, peakDb } from './media';
@@ -791,8 +792,12 @@ export async function qc(story: Doc, report: Report) {
   const maxScore = checks.reduce((acc, c) => acc + c.weight, 0) || 1;
   const score = Math.round(100 * checks.reduce((acc, c) => acc + (c.status === 'pass' ? c.weight : c.status === 'warn' ? c.weight * 0.5 : 0), 0) / maxScore);
   const critical = checks.filter(c => c.status === 'fail');
-  const verdict = critical.length ? 'BLOCKED' : score >= s.runner.qcMinScore ? (checks.some(c => c.status === 'warn') ? 'PASS_WARNING' : 'PASS') : 'NEEDS_REVISION';
-  const rep = { at: new Date().toISOString(), renderVersion: r.version, verdict, score, checks, critical: critical.map(c => c.label), evidence };
+  const autoVerdict = critical.length ? 'BLOCKED' : score >= s.runner.qcMinScore ? (checks.some(c => c.status === 'warn') ? 'PASS_WARNING' : 'PASS') : 'NEEDS_REVISION';
+  // Selected text reviewers (independent, text-only). They can only make the outcome stricter; skipped when blocked anyway.
+  const reviews = autoVerdict === 'BLOCKED' || autoVerdict === 'NEEDS_REVISION' ? [] : await runTextReviews(story, currentScript(story), checks);
+  const decided = applyReviews(autoVerdict, reviews, (s.qc as any).reviewerFailure || 'warn');
+  const verdict = decided.verdict;
+  const rep = { at: new Date().toISOString(), renderVersion: r.version, verdict, score, checks, critical: critical.map(c => c.label), evidence, autoVerdict, reviews, reviewReason: decided.reason };
   docs.put('story', { id: story.id, qc: [rep] });
   events.log(verdict.startsWith('PASS') ? 'success' : 'warn', 'qc', `QC ${verdict} (${score}/100) on render v${r.version}`, story.id);
 }

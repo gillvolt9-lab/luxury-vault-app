@@ -55,7 +55,9 @@ export const DEFAULT_SETTINGS = {
   notifications: { native: true, onFailure: true, onPublish: true, onApproval: true, onPause: true, onSystem: true, email: false, emailTo: '', emailFrom: '' },
   // Publication is a dry run until the owner explicitly authorizes live uploads.
   publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null, maxUploadsPerDay: 3 },
-  qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4, visionProvider: 'ollama' as string },
+  // textReviewers: provider ids of independent text-only QC reviewers (max 3). reviewerFailure: a reviewer that can't
+  // answer adds a warning ('warn') or sends the video to human review ('review').
+  qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4, visionProvider: 'ollama' as string, textReviewers: [] as string[], reviewerFailure: 'warn' as 'warn' | 'review' },
   // Autonomous Mode (runner + discovery + approval policy as one switch; never changes publishing permissions).
   autonomy: { enabled: false, enabledAt: null as string | null } as Record<string, any>,
   // Cloud operation. mode: local = this Mac only; hybrid = a remote coordinator owns queue/schedule and this Mac
@@ -140,6 +142,9 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,61}[A-Za-z0-9]$/.test(cl.storage.bucket)) throw new Error('Bucket must be the bucket NAME (3–63 letters, digits, dots or hyphens), e.g. luxury-vault — not the bucket ID or a URL');
   }
   if (!Array.isArray(cl.hybridKinds) || !cl.hybridKinds.every((k: string) => ['discover', 'research', 'script'].includes(k))) throw new Error('hybridKinds may only include discover, research, script');
+  const q: any = cur.qc;
+  if (!Array.isArray(q.textReviewers) || q.textReviewers.length > 3 || !q.textReviewers.every((x: any) => PROVIDER_IDS.includes(x))) throw new Error('qc.textReviewers: up to 3 known provider ids');
+  if (!['warn', 'review'].includes(q.reviewerFailure)) throw new Error('qc.reviewerFailure must be warn or review');
   const nt = cur.notifications;
   if (nt.emailTo && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(nt.emailTo)) throw new Error('Invalid notification email address');
   if (nt.emailFrom && !/^[^<>]*<?[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+>?$/.test(nt.emailFrom)) throw new Error('Invalid sender address');

@@ -57,6 +57,8 @@ function Report({ story, reload }: { story: any; reload: () => void }) {
               <div className="flex-1">
                 <Badge tone={statusTone(rep.verdict)} className="text-[12px] h-6 px-2">{rep.verdict.replace('_', ' ')}</Badge>
                 <div className="text-ink-2 mt-2">{rep.checks.filter((c: any) => c.status === 'pass').length} passed · {rep.checks.filter((c: any) => c.status === 'warn').length} warnings · {rep.checks.filter((c: any) => c.status === 'fail').length} failed</div>
+                {rep.reviewReason && <div className="text-bad mt-1 text-[12px]">Needs human review: {rep.reviewReason}</div>}
+                {(rep.reviews || []).map((v: any) => <div key={v.provider} className="mt-1 text-[11.5px]"><span className="font-medium">{v.provider}</span> <span className="text-ink-3">{v.model} · {v.input}</span> — {v.status === 'ok' ? `${v.verdict}${v.findings?.length ? `: ${v.findings.map((f: any) => `[${f.severity}] ${f.detail}`).join(' · ')}` : ''}` : <span className="text-warn">{v.status}: {v.error}</span>}</div>)}
                 <div className="text-[11.5px] text-ink-3 mt-1">Render v{rep.renderVersion} · checked {fmt.ago(rep.at)}</div>
               </div>
             </div>

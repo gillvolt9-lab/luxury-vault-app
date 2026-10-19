@@ -36,6 +36,7 @@ export default function SettingsPage() {
             <div className="space-y-3">
               <div className="flex items-center justify-between"><div><div className="text-[12.5px]">Multimodal frame review</div><div className="text-[11.5px] text-ink-3">Sends frames to a local Ollama vision model. Skipped (and reported as skipped) if unavailable.</div></div><Toggle checked={st.qc.multimodal} onChange={v => save('qc', { multimodal: v })} /></div>
               <Field label="Who reviews the frames" hint="Local Ollama on this Mac, or a vision-capable cloud provider (needed on a server without Ollama; frames are sent to that provider)"><Segmented value={st.qc.visionProvider || 'ollama'} onChange={v => save('qc', { visionProvider: v })} options={[{ id: 'ollama', label: 'Local (Ollama)' }, { id: 'gemini', label: 'Gemini' }, { id: 'openai', label: 'OpenAI' }, { id: 'anthropic', label: 'Claude' }]} /></Field>
+              <QcReviewers selected={st.qc.textReviewers || []} failure={st.qc.reviewerFailure || 'warn'} onSave={patch => save('qc', patch)} />
               <Field label="Vision model"><select className="input" value={st.qc.visionModel} onChange={e => save('qc', { visionModel: e.target.value })}>{[...new Set([st.qc.visionModel, ...(diag.data?.llm.models || [])])].map((m: string) => <option key={m}>{m}</option>)}</select></Field>
             </div>
           </Card>
@@ -107,5 +108,33 @@ function Publishing({ st, save }: any) {
         <Field label="Type ALLOW PUBLIC VIDEOS to confirm"><input className="input font-mono" value={publicPhrase} onChange={e => setPublicPhrase(e.target.value)} autoFocus /></Field>
       </Modal>
     </Card>
+  );
+}
+
+
+/** Independent text-only QC reviewers: chosen from configured providers, each testable with one small real review. */
+function QcReviewers({ selected, failure, onSave }: { selected: string[]; failure: string; onSave: (p: any) => void }) {
+  const q = useApi<any[]>('/api/qc/reviewers');
+  const toast = useToast();
+  const [tests, setTests] = useState<Record<string, any>>({});
+  const toggle = (id: string, on: boolean) => {
+    const next = on ? [...selected, id] : selected.filter(x => x !== id);
+    if (next.length > 3) return toast('Up to 3 reviewers', 'error');
+    onSave({ textReviewers: next });
+  };
+  return (
+    <div className="pt-2 border-t border-line">
+      <div className="text-[12.5px]">QC reviewer models</div>
+      <div className="text-[11.5px] text-ink-3 mb-2">Each selected model independently reviews the script, research claims and automated check results (text only — it does not watch the video). A reviewer can add warnings or send a video to human review; it can never pass a blocked video.</div>
+      <Async q={q}>{list => <div className="space-y-1">{list.map((o: any) => (
+        <div key={o.id} className="flex items-center gap-2 text-[12px]">
+          <Toggle checked={selected.includes(o.id)} onChange={v => toggle(o.id, v)} />
+          <span className="w-28">{o.name}</span><span className="text-ink-3 truncate flex-1">{o.model || '—'}</span>
+          <Badge tone={o.usable ? (o.billing === 'free' ? 'ok' : 'warn') : 'muted'}>{o.usable ? o.billing : o.reason}</Badge>
+          <ActionButton size="sm" variant="ghost" disabled={!o.usable} action={async () => { const r = await api(`/api/qc/reviewers/${o.id}/test`, { body: {} }); setTests(t => ({ ...t, [o.id]: r })); return r; }}>Test</ActionButton>
+          {tests[o.id] && <span className={tests[o.id].status === 'ok' ? 'text-ok' : 'text-bad'}>{tests[o.id].status === 'ok' ? `${tests[o.id].verdict}, ${tests[o.id].findings?.length ?? 0} finding(s)` : tests[o.id].error}</span>}
+        </div>))}</div>}</Async>
+      <Field label="If a reviewer can't answer"><Segmented value={failure} onChange={v => onSave({ reviewerFailure: v })} options={[{ id: 'warn', label: 'Add a warning' }, { id: 'review', label: 'Require human review' }]} /></Field>
+    </div>
   );
 }
