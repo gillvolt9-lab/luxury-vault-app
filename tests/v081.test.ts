@@ -222,3 +222,20 @@ test('plan 7 days fills exactly the free slots in the next week; blocked product
   m.docs.put('story', { id: 'pubblock', title: 'p', status: 'blocked', slot: st.slot, blockedStage: 'publish', blockedReason: 'YouTube not connected' });
   assert.equal(wp.recoverBlocked().some((a: string) => a.includes('pubblock')), false);
 });
+
+test('the "Plan next 7 days" button route answers (not caught by /api/runner/:action)', async () => {
+  const r = await call('POST', '/api/runner/plan-week', {});
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.match(r.body.planId, /^week-/); assert.equal(typeof r.body.started, 'number');
+});
+
+test('approved videos get the next free slot and are queued for upload right away (YouTube schedules them)', async () => {
+  const run = await import('../src/server/runner');
+  const set = await import('../src/server/settings');
+  set.updateSettings({ runner: { state: 'running' } } as any);
+  const v = 1, slotless = m.docs.put('story', { id: 'autoslot', title: 'Auto slot', status: 'approved', renders: [{ version: v, file: 'x' }], qc: [{ verdict: 'PASS', score: 95, renderVersion: v, checks: [] }], approval: { by: 'test', at: 'x', renderVersion: v } });
+  await run.tick();
+  const st = m.docs.get('story', slotless.id);
+  assert.ok(st.slot && Date.parse(st.slot) > Date.now(), 'given a future slot');
+  assert.ok(m.jobs.list({ storyId: st.id }).some((j: any) => j.kind === 'publish'), 'upload queued now, not 6 h before the slot');
+  set.updateSettings({ runner: { state: 'paused' } } as any);
+});

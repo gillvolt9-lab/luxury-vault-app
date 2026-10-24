@@ -204,6 +204,8 @@ app.get('/api/runner', h(() => {
     youtube: youtubeStatus(),
   };
 }));
+// Registered before /api/runner/:action, which would otherwise catch "plan-week" and reject it as unknown.
+app.post('/api/runner/plan-week', h(() => import('./weekplan').then(m => m.planWeek())));
 app.post('/api/runner/:action', h(async req => {
   const a = P(req, 'action');
   if (a === 'start' || a === 'resume') { const r = setRunnerState('running'); await tick(); return r; }
@@ -394,7 +396,6 @@ app.patch('/api/stories/:id/edit', h(req => {
 app.post('/api/acceptance', h(req => startAcceptance(req.body?.title)));
 app.get('/api/acceptance', h(() => acceptanceRuns()));
 // ---- Autonomous Mode
-app.post('/api/runner/plan-week', h(() => import('./weekplan').then(m => m.planWeek())));
 app.get('/api/qc/reviewers', h(() => import('./reviewers').then(m => m.reviewerOptions())));
 // Small, real test review (text only, ~1 request) to confirm the provider answers in the required format.
 app.post('/api/qc/reviewers/:id/test', h(async req => {

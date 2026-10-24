@@ -149,17 +149,31 @@ export async function tick() {
       events.log('info', 'runner', `Queued ${stage}`, st.id);
     }
   }
-  // 4. Publish approved videos ahead of their slot (YouTube holds them private until publishAt).
+  // 4a. Approved videos without a slot get the next free one automatically.
+  const slotTaken = new Set(docs.list('story').filter(x => x.slot && !['archived', 'idea'].includes(x.status)).map(x => x.slot));
+  // (Skipped for videos unscheduled by the 'unschedule' missed-slot policy: those wait for you to pick a time.)
+  for (const st of docs.list('story').filter(x => x.status === 'approved' && !x.slot && !(s.missedSlotPolicy === 'unschedule' && x.missedSlots?.length))) {
+    const next = upcomingSlots(now, 28).find(d => !slotTaken.has(d.toISOString()));
+    if (!next) break;
+    slotTaken.add(next.toISOString());
+    docs.put('story', { id: st.id, slot: next.toISOString() });
+    events.log('info', 'runner', `Approved — scheduled into the next free slot ${next.toISOString()}`, st.id);
+  }
+  // 4b. Upload approved videos as soon as they are approved, as YouTube-scheduled uploads: YouTube holds them private
+  // and publishes them itself at the slot (publishAt). The rolling 24h cap defers uploads instead of failing them.
   const yt = youtubeStatus();
   const live = getSettings().publishing.mode === 'live';
-  for (const st of docs.list('story').filter(x => x.status === 'approved' && x.slot && !x.publication)) {
-    if (Date.parse(st.slot) - now.getTime() > 6 * 36e5) continue;
+  const since = now.getTime() - 864e5;
+  let uploads24h = docs.list('story').filter(x => x.publication?.videoId && Date.parse(x.publication.uploadedAt) > since).length;
+  for (const st of docs.list('story').filter(x => x.status === 'approved' && x.slot && !x.publication).sort((a, b) => Date.parse(a.slot) - Date.parse(b.slot))) {
+    if (Date.parse(st.slot) < now.getTime() + 15 * 60_000) continue; // too close to schedule: missed-slot recovery moves it
+    if (live && uploads24h >= getSettings().publishing.maxUploadsPerDay) break; // wait for the window, don't fail
     // QC gate re-checked at publish time: an approval never outlives a failed/stale report.
     if (!st.qc?.[0]?.verdict?.startsWith('PASS') || st.qc[0].renderVersion !== st.renders?.[0]?.version) { blockStory(st, 'Publication refused: no passing QC report for the current render', 'publish'); continue; }
     if (!approvalIsCurrent(st)) { docs.put('story', { id: st.id, status: 'awaiting_approval', approval: null }); events.log('warn', 'review', `Approval was for render v${st.approval?.renderVersion ?? '?'}, current is v${st.renders?.[0]?.version} — back to review`, st.id); continue; }
     if (live && !yt.connected) { blockStory(st, 'YouTube is not connected — cannot publish', 'publish'); continue; }
     if (live && yt.needsReauth) { blockStory(st, `YouTube authorization expired — reconnect the channel (${yt.reauthReason})`, 'publish'); continue; }
-    jobs.enqueue(st.id, 'publish', { maxAttempts: Math.min(3, s.maxAttempts), target: 'local' }); // publish retries are always capped
+    if (jobs.enqueue(st.id, 'publish', { maxAttempts: Math.min(3, s.maxAttempts), target: 'local' })) uploads24h++; // publish retries are always capped
   }
 }
 
