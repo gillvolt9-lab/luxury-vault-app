@@ -193,3 +193,32 @@ test('QC reviewers: independent, text-only, recorded; failures and malformed ans
   assert.throws(() => st.updateSettings({ qc: { textReviewers: ['groq', 'gemini', 'ollama', 'openai'] } }), /up to 3/);
   st.updateSettings({ qc: { textReviewers: [] } });
 });
+
+test('plan 7 days fills exactly the free slots in the next week; blocked production is retried once, then archived and replaced', async () => {
+  const wp = await import('../src/server/weekplan');
+  const set = await import('../src/server/settings');
+  set.updateSettings({ runner: { slots: ['09:00', '12:00', '15:00', '18:00', '21:00'], days: [0, 1, 2, 3, 4, 5, 6], videosPerWeek: 40 } } as any);
+  for (const s of m.docs.list('story').filter((x: any) => x.slot)) m.docs.put('story', { id: s.id, slot: null });
+  for (let i = 0; i < 40; i++) m.docs.put('story', { id: `wk${i}`, title: `Week idea ${i}`, status: 'idea', score: 100 - i });
+  const now = new Date('2026-11-02T03:00:00Z');
+  const res = wp.planWeek(now);
+  assert.equal(res.slots, 35, '5 slots × 7 days'); assert.equal(res.started + res.alreadyFilled, 35); assert.equal(res.stillEmpty, 0);
+  const planned = m.docs.list('story').filter((x: any) => x.weekPlan === res.planId);
+  assert.equal(planned.length, res.started); assert.equal(new Set(planned.map((x: any) => x.slot)).size, planned.length, 'one story per slot');
+  assert.equal(wp.planWeek(now).started, 0, 'pressing again does not double-book');
+  // Recovery: block one planned story in footage.
+  const st = planned[0]; m.jobs.list({ storyId: st.id }).forEach((j: any) => m.jobs.cancel(j.id));
+  m.docs.put('story', { id: st.id, status: 'blocked', blockedStage: 'footage', blockedReason: 'Footage not good enough' });
+  assert.deepEqual(wp.recoverBlocked(), [`retry:${st.id}`]);
+  assert.equal(m.docs.get('story', st.id).status, 'in_production');
+  m.jobs.list({ storyId: st.id }).forEach((j: any) => m.jobs.cancel(j.id));
+  m.docs.put('story', { id: st.id, status: 'blocked', blockedStage: 'footage', blockedReason: 'Footage not good enough' });
+  const [act] = wp.recoverBlocked();
+  assert.match(act, new RegExp(`^replace:${st.id}->`));
+  assert.equal(m.docs.get('story', st.id).status, 'archived');
+  const repl = m.docs.get('story', act.split('->')[1]);
+  assert.equal(repl.slot, st.slot); assert.equal(repl.status, 'in_production');
+  // Publish-stage blocks are never touched.
+  m.docs.put('story', { id: 'pubblock', title: 'p', status: 'blocked', slot: st.slot, blockedStage: 'publish', blockedReason: 'YouTube not connected' });
+  assert.equal(wp.recoverBlocked().some((a: string) => a.includes('pubblock')), false);
+});

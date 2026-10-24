@@ -106,6 +106,7 @@ export async function tick() {
   const reaped = jobs.reapStale(5 * 60_000);
   if (reaped) events.log('warn', 'runner', `Requeued ${reaped} job(s) from unresponsive workers`);
   if (s.state !== 'running') return;
+  try { const a = (await import('./weekplan')).recoverBlocked(); if (a.length) events.log('info', 'runner', `Auto-recovery: ${a.join(', ')}`); } catch (e: any) { events.log('error', 'runner', `Auto-recovery failed: ${e.message}`); }
 
   const stories = docs.list('story');
   const now = new Date();

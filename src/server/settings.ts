@@ -28,6 +28,8 @@ export const DEFAULT_SETTINGS = {
     // Production gates (before expensive work): narration must fit maxShortSec at the measured voice rate; at least
     // minSubjectShare of narration time must have footage matched to the subject (exact/brand) before rendering.
     maxShortSec: 60, minSubjectShare: 0.6,
+    // A story blocked in production is retried once, then archived and replaced by the next idea in its slot.
+    autoReplaceBlocked: true,
     retentionDays: 30, retentionAuto: false, // owner turns automatic deletion on after reviewing the plan
   },
   goals: {

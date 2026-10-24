@@ -44,6 +44,7 @@ export default function RunnerPage() {
         <Button icon={<Pause className="w-3.5 h-3.5" />} disabled={state !== 'running'} onClick={() => control('pause')}>Pause</Button>
         <Button icon={<Play className="w-3.5 h-3.5" />} disabled={state === 'running'} onClick={() => control('resume')}>{state === 'stopped' ? 'Start' : 'Resume'}</Button>
         <Button variant="danger" icon={<Square className="w-3.5 h-3.5" />} disabled={state === 'stopped'} onClick={() => setConfirmStop(true)}>Stop</Button>
+        <ActionButton variant="primary" action={() => api('/api/runner/plan-week', { body: {} })} onDone={(r: any) => { toast(`Week planned: ${r.started} new, ${r.alreadyFilled} already filled${r.stillEmpty ? `, ${r.stillEmpty} empty (finding more ideas)` : ''} — ${r.slots} Shorts over 7 days`, r.stillEmpty ? 'error' : 'success'); q.reload(); }}>Plan next 7 days</ActionButton>
         <Button variant="ghost" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => control('tick')} title="Run a scheduler tick now">Tick</Button>
       </>}>
       <div className="mb-4"><AutonomyCard onChange={() => q.reload()} /></div>
