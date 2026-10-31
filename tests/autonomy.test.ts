@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { docs, jobs, events, classify, DATA_DIR } from '../src/server/db';
 import { updateSettings } from '../src/server/settings';
 import { tick, runJob, setRunnerState, upcomingSlots } from '../src/server/runner';
+import { STAGE_FNS } from '../src/server/pipeline';
 
 const raw = () => new DatabaseSync(path.join(DATA_DIR, 'vault.db'));
 const clearBackoff = (id: string) => raw().prepare('UPDATE jobs SET not_before=NULL WHERE id=?').run(id);
@@ -51,20 +52,28 @@ test('stop: queued work is cancelled, running work is left to finish, nothing ne
 
 test('repeated transient failure: bounded attempts with backoff, then the story is blocked and not re-queued', async () => {
   setRunnerState('running', 'test');
-  const st = docs.put('story', { status: 'in_production', title: 'Voice without script', research: { claims: [] }, scripts: [] });
-  // research done, script missing → force a stage that fails transiently: voice with no script
-  const j = jobs.enqueue(st.id, 'voice', { maxAttempts: 3 })!;
-  for (let i = 0; i < 3; i++) {
-    clearBackoff(j.id);
-    const c = jobs.claim('mac', ['voice'], 'local')!;
-    assert.equal(c.id, j.id);
-    await runJob(c, 'mac');
-  }
-  const final = jobs.get(j.id)!;
-  assert.equal(final.status, 'failed'); assert.equal(final.attempts, 3);
-  assert.equal(docs.get('story', st.id)!.status, 'blocked');
-  await tick();
-  assert.equal(jobs.list({ storyId: st.id }).filter(x => x.status === 'queued').length, 0, 'blocked story is not retried by the scheduler');
+  const st = docs.put('story', { status: 'in_production', title: 'Voice with a flaky network', research: { claims: [] }, scripts: [] });
+  const real = STAGE_FNS.voice;
+  STAGE_FNS.voice = async () => { throw new Error('socket hang up'); }; // a genuinely transient failure
+  try {
+    const j = jobs.enqueue(st.id, 'voice', { maxAttempts: 3 })!;
+    for (let i = 0; i < 3; i++) {
+      clearBackoff(j.id);
+      const c = jobs.claim('mac', ['voice'], 'local')!;
+      assert.equal(c.id, j.id);
+      await runJob(c, 'mac');
+    }
+    const final = jobs.get(j.id)!;
+    assert.equal(final.status, 'failed'); assert.equal(final.attempts, 3);
+    assert.equal(docs.get('story', st.id)!.status, 'blocked');
+    await tick();
+    assert.equal(jobs.list({ storyId: st.id }).filter(x => x.status === 'queued').length, 0, 'blocked story is not retried by the scheduler');
+  } finally { STAGE_FNS.voice = real; }
+  // A missing upstream output can never succeed: one attempt, no retries.
+  const noScript = docs.put('story', { status: 'in_production', title: 'Voice without script', research: { claims: [] }, scripts: [] });
+  const k = jobs.enqueue(noScript.id, 'voice', { maxAttempts: 3 })!;
+  await runJob(jobs.claim('mac', ['voice'], 'local')!, 'mac');
+  assert.equal(jobs.get(k.id)!.status, 'failed'); assert.equal(jobs.get(k.id)!.attempts, 1);
 });
 
 test('a database failure while recording a job failure does not crash the worker; the lease reaper recovers', async () => {

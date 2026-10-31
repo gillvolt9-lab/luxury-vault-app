@@ -3,7 +3,7 @@
 // it is archived and the next best idea takes its slot. Publishing itself (uploads, approval) is never touched here.
 import { docs, jobs, events, Doc } from './db';
 import { getSettings } from './settings';
-import { invalidateFrom, STAGES } from './pipeline';
+import { invalidateFrom, STAGES, nextStage } from './pipeline';
 import { upcomingSlots, formatOf, Format } from './runner';
 
 const LIVE = ['in_production', 'awaiting_approval', 'approved', 'scheduled', 'blocked'];
@@ -56,8 +56,9 @@ export function recoverBlocked() {
   for (const st of docs.list('story').filter(s => s.status === 'blocked' && s.slot && s.blockedStage !== 'publish' && !s.publication)) {
     if (jobs.list({ storyId: st.id }).some(j => j.status === 'queued' || j.status === 'running')) continue;
     if (!st.autoRetried) {
-      // QC blocks (no stage recorded) are almost always footage: search again; other stages re-run themselves.
-      const stage = STAGES.includes(st.blockedStage) && st.blockedStage !== 'publish' ? st.blockedStage : 'footage';
+      // Re-run the stage that blocked. Without one recorded: a QC block is almost always footage; otherwise the first
+      // stage missing its output (re-running footage for a story with no script only burned retries).
+      const stage = STAGES.includes(st.blockedStage) && st.blockedStage !== 'publish' ? st.blockedStage : st.qc?.length ? 'footage' : nextStage(st) || 'footage';
       invalidateFrom(st, stage === 'script' ? 'voice' : stage);
       docs.put('story', { id: st.id, status: 'in_production', blockedReason: null, autoRetried: { at: new Date().toISOString(), stage, reason: st.blockedReason } });
       jobs.enqueue(st.id, stage, { maxAttempts: getSettings().runner.maxAttempts });

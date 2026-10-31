@@ -94,7 +94,7 @@ export function classify(e: any): ErrorClass {
   if (/invalid_grant|unauthori[sz]ed|\b401\b|not connected|reconnect|insufficient.*scope/i.test(m)) return 'auth';
   if (/rights|licen[sc]e/i.test(m)) return 'rights';
   if (/ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|fetch failed|timed out|\b(429|500|502|503|504)\b|unreachable|socket/i.test(m)) return 'transient';
-  if (/not approved|No verified claims|not configured|Nothing to publish|budget reached|no longer exists|invalid json|incomplete/i.test(m)) return 'permanent';
+  if (/not approved|No verified claims|No script|needs script|not configured|Nothing to publish|budget reached|no longer exists|invalid json|incomplete/i.test(m)) return 'permanent';
   return 'transient';
 }
 

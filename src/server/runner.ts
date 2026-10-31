@@ -150,7 +150,7 @@ export async function tick() {
     const latest = jobs.list({ storyId: st.id }).find(j => j.kind === stage);
     const failed = latest?.status === 'failed' ? latest : null;
     if (failed) { blockStory(st, `${stage} failed (${failed.error_class || 'error'}) after ${failed.attempts} attempt(s): ${failed.error}`, stage); continue; }
-    if (stage === 'script' && st.research?.claims?.every((c: any) => c.review === 'pending' || c.review === 'rejected')) { blockStory(st, 'No research claims passed review'); continue; }
+    if (stage === 'script' && st.research?.claims?.every((c: any) => c.review === 'pending' || c.review === 'rejected')) { blockStory(st, 'No research claims passed review', 'research'); continue; }
     if (jobs.enqueue(st.id, stage, { maxAttempts: s.maxAttempts, target: stage === 'research' || stage === 'script' ? 'any' : 'local' })) {
       events.log('info', 'runner', `Queued ${stage}`, st.id);
     }

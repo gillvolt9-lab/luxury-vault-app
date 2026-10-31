@@ -89,3 +89,19 @@ test('captions enter the render as one timed track (long-form has ~300 cues), wi
   assert.ok(body.includes("file '/a/it'\\''s.png'"), 'quotes in paths are escaped');
   assert.match(body.at(-1)!, /blank-64x36\.png'$/, 'ends on the transparent frame');
 });
+
+test('auto-recovery re-runs the stage that blocked — never footage for a story without a script', async () => {
+  const { recoverBlocked } = await import('../src/server/weekplan');
+  const { jobs, classify } = await import('../src/server/db');
+  updateSettings({ runner: { autoReplaceBlocked: true } } as any);
+  const slot = () => new Date(Date.now() + 864e5 + Math.random() * 1e7).toISOString();
+  const base = { status: 'blocked', blockedReason: 'No research claims passed review', research: { claims: [] } };
+  const recorded = docs.put('story', { ...base, slot: slot(), title: 'Recovery: stage recorded', blockedStage: 'research' });
+  const legacy = docs.put('story', { ...base, slot: slot(), title: 'Recovery: no stage recorded', blockedStage: null });
+  recoverBlocked();
+  const kinds = (id: string) => jobs.list({ storyId: id }).map(j => j.kind);
+  assert.deepEqual(kinds(recorded.id), ['research']);
+  assert.ok(kinds(legacy.id).length && !kinds(legacy.id).includes('footage'), `legacy block without a script must not run footage: ${kinds(legacy.id)}`);
+  for (const st of [recorded, legacy]) { for (const j of jobs.list({ storyId: st.id })) jobs.cancel(j.id); docs.put('story', { id: st.id, status: 'archived', slot: null }); }
+  assert.equal(classify(new Error('No script')), 'permanent', 'a missing upstream output is not retried');
+});
