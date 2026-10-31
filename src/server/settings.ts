@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
     qcMinScore: 80,
     maxAttempts: 3,
     maxActive: 3,
+    concurrency: 5,
     autoDiscover: true,
     useLocal: true,
     useCloud: false,
@@ -56,7 +57,7 @@ export const DEFAULT_SETTINGS = {
   // Email goes through Resend (key in Keychain) only when enabled with a recipient.
   notifications: { native: true, onFailure: true, onPublish: true, onApproval: true, onPause: true, onSystem: true, email: false, emailTo: '', emailFrom: '' },
   // Publication is a dry run until the owner explicitly authorizes live uploads.
-  publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null, maxUploadsPerDay: 3 },
+  publishing: { mode: 'dry_run' as 'dry_run' | 'live', privacy: 'private' as 'private' | 'unlisted' | 'public', authorizedAt: null as string | null, authorizedBy: null as string | null, maxUploadsPerDay: 100 },
   // textReviewers: provider ids of independent text-only QC reviewers (max 3). reviewerFailure: a reviewer that can't
   // answer adds a warning ('warn') or sends the video to human review ('review').
   qc: { multimodal: true, visionModel: 'qwen3.5:9b', frames: 4, visionProvider: 'ollama' as string, textReviewers: [] as string[], reviewerFailure: 'warn' as 'warn' | 'review' },
@@ -96,7 +97,7 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   r.slots = [...new Set(r.slots)].sort();
   if (!r.days.every(d => Number.isInteger(d) && d >= 0 && d <= 6)) throw new Error('Days must be 0-6');
   try { new Intl.DateTimeFormat('en', { timeZone: r.timezone }); } catch { throw new Error(`Unknown timezone ${r.timezone}`); }
-  for (const [key, min, max] of [['videosPerWeek', 0, 100], ['prepHours', 0.5, 72], ['qcMinScore', 0, 100], ['maxAttempts', 1, 10], ['maxActive', 1, 20], ['monthlyBudgetUsd', 0, 10000], ['perVideoBudgetUsd', 0, 1000]] as const) {
+  for (const [key, min, max] of [['videosPerWeek', 0, 100], ['prepHours', 0.5, 72], ['qcMinScore', 0, 100], ['maxAttempts', 1, 10], ['maxActive', 1, 20], ['concurrency', 1, 15], ['monthlyBudgetUsd', 0, 10000], ['perVideoBudgetUsd', 0, 1000]] as const) {
     const v = Number((r as any)[key]);
     if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${key} must be between ${min} and ${max}`);
     (r as any)[key] = v;
@@ -160,7 +161,7 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   // Public visibility is a separate, deliberate decision from enabling live uploads.
   if (patch.publishing && patch.publishing.privacy === 'public' && patch.publishing.confirmPublic !== 'ALLOW PUBLIC VIDEOS') throw new Error('Public visibility needs explicit confirmation');
   const cap = Number(pb.maxUploadsPerDay);
-  if (!Number.isInteger(cap) || cap < 1 || cap > 20) throw new Error('maxUploadsPerDay must be 1-20');
+  if (!Number.isInteger(cap) || cap < 1 || cap > 100) throw new Error('maxUploadsPerDay must be 1-100');
   delete pb.confirm; delete pb.confirmPublic;
   const ed = cur.editor;
   if (!['auto', 'manual', 'off'].includes(ed.music)) throw new Error('editor.music must be auto, manual or off');

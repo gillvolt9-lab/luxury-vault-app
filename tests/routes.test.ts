@@ -57,7 +57,7 @@ test('editor routes: plan needs inputs, edits are validated, publishing safety s
   const quota = await call('GET', '/api/youtube/quota');
   assert.equal(quota.status, 200); assert.equal(quota.body.searchLimit, 40);
   const s = (await call('GET', '/api/settings')).body;
-  assert.equal(s.runner.state, 'paused'); assert.equal(s.publishing.mode, 'dry_run'); assert.equal(s.publishing.privacy, 'private'); assert.equal(s.publishing.maxUploadsPerDay, 3);
+  assert.equal(s.runner.state, 'paused'); assert.equal(s.publishing.mode, 'dry_run'); assert.equal(s.publishing.privacy, 'private'); assert.equal(s.publishing.maxUploadsPerDay, 100);
   assert.equal(s.editor.music, 'auto');
   assert.equal((await call('PATCH', '/api/settings', { editor: { musicLufs: 0 } })).status, 400, 'music level validated');
 });

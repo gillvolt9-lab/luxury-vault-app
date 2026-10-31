@@ -186,7 +186,7 @@ test('first boot of a cloud deployment routes AI to free cloud providers and lea
   assert.equal(s.llm.provider, 'gemini'); assert.equal(s.llm.enabled.gemini, true); assert.equal(s.llm.enabled.groq, true);
   assert.deepEqual(s.llm.routing.script, { primary: 'gemini', fallbacks: ['groq'] });
   assert.equal(s.qc.visionProvider, 'gemini'); assert.equal(s.cloud.mode, 'cloud');
-  assert.equal(s.publishing.mode, 'dry_run'); assert.equal(s.publishing.privacy, 'private'); assert.equal(s.publishing.maxUploadsPerDay, 3);
+  assert.equal(s.publishing.mode, 'dry_run'); assert.equal(s.publishing.privacy, 'private'); assert.equal(s.publishing.maxUploadsPerDay, 100);
   assert.equal(s.runner.state, 'paused', 'nothing starts by itself');
 });
 

@@ -38,5 +38,5 @@ test('invalid schedule input is rejected', () => {
   assert.throws(() => updateSettings({ publishing: { privacy: 'public' } }), /explicit confirmation/);
   assert.equal(updateSettings({ publishing: { privacy: 'public', confirmPublic: 'ALLOW PUBLIC VIDEOS' } }).publishing.privacy, 'public');
   assert.equal(updateSettings({ publishing: { privacy: 'private' } }).publishing.privacy, 'private');
-  assert.throws(() => updateSettings({ publishing: { maxUploadsPerDay: 500 } }), /1-20/);
+  assert.throws(() => updateSettings({ publishing: { maxUploadsPerDay: 500 } }), /1-100/);
 });

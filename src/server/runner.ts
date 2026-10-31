@@ -240,7 +240,7 @@ export function claimableKinds(kinds: string[]) {
 }
 const LIGHT = ['discover', 'research', 'script', 'package', 'footage'];
 const HEAVY = ['voice', 'render', 'qc', 'publish'];
-const lanes = { light: null as Job | null, heavy: null as Job | null };
+const workerPool: (Job | null)[] = [];
 
 /** Never rejects: a failure while *recording* a failure (e.g. disk full) must not crash the service.
  *  The job then stays "running" until its lease expires and the reaper requeues it. */
@@ -289,7 +289,7 @@ function heartbeatLocal() {
 }
 function heartbeatLocalInner() {
   const cpus = os.cpus().length;
-  docs.put('worker', { id: LOCAL_WORKER, name: `This Mac (${os.hostname().split('.')[0]})`, type: 'local', status: lanes.light || lanes.heavy ? 'busy' : getSettings().runner.useLocal ? 'online' : 'disabled', capabilities: [...LIGHT, ...HEAVY], load: +(os.loadavg()[0] / cpus).toFixed(2), memFreeGb: +(os.freemem() / 1e9).toFixed(1), current: [lanes.light, lanes.heavy].filter(Boolean).map(j => ({ id: j!.id, kind: j!.kind, storyId: j!.story_id })), lastSeen: new Date().toISOString(), platform: `${os.platform()} ${os.arch()}` });
+  docs.put('worker', { id: LOCAL_WORKER, name: `This Mac (${os.hostname().split('.')[0]})`, type: 'local', status: workerPool.some(Boolean) ? 'busy' : getSettings().runner.useLocal ? 'online' : 'disabled', capabilities: [...LIGHT, ...HEAVY], load: +(os.loadavg()[0] / cpus).toFixed(2), memFreeGb: +(os.freemem() / 1e9).toFixed(1), current: workerPool.filter(Boolean).map(j => ({ id: j!.id, kind: j!.kind, storyId: j!.story_id })), lastSeen: new Date().toISOString(), platform: `${os.platform()} ${os.arch()}` });
 }
 
 // While the runner is "running" on macOS, hold an idle-sleep assertion (caffeinate -i) so a sleeping Mac
@@ -332,14 +332,20 @@ export function startLoops() {
     heartbeatLocal();
     setInterval(() => {
       if (!getSettings().runner.useLocal || handedOff()) return;
-      for (const lane of ['light', 'heavy'] as const) {
-        if (lanes[lane]) continue;
-        const job = jobs.claim(LOCAL_WORKER, claimableKinds(lane === 'light' ? LIGHT : HEAVY), 'local');
+      const concurrency = Math.max(1, Math.min(15, getSettings().runner.concurrency ?? 5));
+      while (workerPool.length < concurrency) workerPool.push(null);
+      while (workerPool.length > concurrency) workerPool.pop();
+      let running = jobs.list({ status: 'running' }).length;
+      for (let i = 0; i < workerPool.length; i++) {
+        if (workerPool[i]) continue;
+        if (running >= concurrency) break; // at concurrency limit: block new claims
+        const job = jobs.claim(LOCAL_WORKER, claimableKinds([...LIGHT, ...HEAVY]), 'local');
         if (!job) continue;
-        lanes[lane] = job;
+        workerPool[i] = job;
+        running++;
         heartbeatLocal();
         const hb = setInterval(() => jobs.progress(job.id, jobs.get(job.id)?.progress ?? 0, undefined, LOCAL_WORKER), 30_000);
-        runJob(job, LOCAL_WORKER).finally(() => { clearInterval(hb); lanes[lane] = null; heartbeatLocal(); });
+        runJob(job, LOCAL_WORKER).finally(() => { clearInterval(hb); workerPool[i] = null; heartbeatLocal(); });
       }
     }, 2_000);
   }

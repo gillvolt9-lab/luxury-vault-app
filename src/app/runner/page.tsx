@@ -1,11 +1,10 @@
 'use client';
 import { AutonomyCard } from '@/components/Autonomy';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Play, Pause, Square, RefreshCw, Download, AlertTriangle, Plus, X, CalendarClock } from 'lucide-react';
 import { api, useApi, fmt, API_BASE, STAGE_LABEL } from '@/lib/api';
 import { Page, Card, Button, ActionButton, Toggle, Field, Tabs, Badge, Dot, Progress, Async, Empty, Notice, Thumb, StatusBadge, Modal, useToast, Segmented, ChipEditor } from '@/components/ui';
-import { StageBar } from '@/components/story';
 import { cn } from '@/lib/utils';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -17,7 +16,9 @@ export default function RunnerPage() {
   const [tab, setTab] = useState<'schedule' | 'goals' | 'quality' | 'execution'>('schedule');
   const [draft, setDraft] = useState<any>(null);
   const [confirmStop, setConfirmStop] = useState(false);
-  const toast = useToast();
+    const toast = useToast();
+  const [saving, setSaving] = useState(false);
+  const saveSeq = useRef(0);
   useEffect(() => { if (settings.data && !draft) setDraft(structuredClone(settings.data)); }, [settings.data, draft]);
   const dirty = useMemo(() => draft && settings.data && JSON.stringify({ r: draft.runner, g: draft.goals }) !== JSON.stringify({ r: settings.data.runner, g: settings.data.goals }), [draft, settings.data]);
   const set = (sec: string, k: string, v: any) => setDraft((d: any) => ({ ...d, [sec]: { ...d[sec], [k]: v } }));
@@ -28,11 +29,20 @@ export default function RunnerPage() {
     catch (e: any) { toast(e.message, 'error'); }
   };
   const save = async () => {
+    const c = Number(draft.runner?.concurrency ?? 5);
+    if (!Number.isFinite(c) || c < 1 || c > 15) { toast('Maximum Concurrent Jobs must be between 1 and 15', 'error'); return; }
+    const n = ++saveSeq.current;
+    setSaving(true);
     try {
       const { state: _s, ...runner } = draft.runner;
       const s = await api('/api/settings', { method: 'PATCH', body: { runner, goals: draft.goals } });
+      if (n !== saveSeq.current) return; // stale save from rapid changes
       settings.setData(s); setDraft(structuredClone(s)); toast('Runner configuration saved — enforced from the next tick', 'success'); q.reload();
-    } catch (e: any) { toast(e.message, 'error'); }
+    } catch (e: any) {
+      if (n !== saveSeq.current) return;
+      setDraft(structuredClone(settings.data)); // retain last confirmed value on error
+      toast(e.message, 'error');
+    } finally { if (n === saveSeq.current) setSaving(false); }
   };
 
   return (
@@ -111,11 +121,12 @@ export default function RunnerPage() {
                     <div />
                     <Field label="Monthly AI budget (USD)" hint="Paid providers are blocked once reached. Local Ollama costs $0."><input type="number" min={0} className="input w-32" value={draft.runner.monthlyBudgetUsd} onChange={e => set('runner', 'monthlyBudgetUsd', +e.target.value)} /></Field>
                     <Field label="Max AI spend per video (USD)"><input type="number" min={0} step={0.5} className="input w-32" value={draft.runner.perVideoBudgetUsd} onChange={e => set('runner', 'perVideoBudgetUsd', +e.target.value)} /></Field>
+                    <Field label="Maximum Concurrent Jobs" hint="How many runner jobs execute at once. Changes apply on the next scheduler tick (no restart). Separate from the daily render cap."><div className="flex items-baseline gap-3"><input type="range" min={1} max={15} value={draft.runner.concurrency ?? 5} onChange={e => set('runner', 'concurrency', Math.max(1, Math.min(15, Number(e.target.value) || 1)))} className="flex-1 accent-[#d4b062]" /><input type="number" min={1} max={15} className="input w-20 tabular" value={draft.runner.concurrency ?? 5} onChange={e => set('runner', 'concurrency', Math.max(1, Math.min(15, Number(e.target.value) || 1)))} /><span className="text-ink-2 tabular">{draft.runner.concurrency ?? 5} jobs</span></div></Field>
                   </div>}
                   <div className="flex items-center justify-end gap-2 mt-5 pt-4 border-t border-line">
                     {dirty && <span className="text-[11.5px] text-warn mr-auto">Unsaved changes</span>}
                     <Button variant="ghost" disabled={!dirty} onClick={() => setDraft(structuredClone(settings.data))}>Discard</Button>
-                    <Button variant="primary" disabled={!dirty} onClick={save}>Save configuration</Button>
+                    <Button variant="primary" disabled={!dirty || saving} loading={saving} onClick={save}>Save configuration</Button>
                   </div>
                 </div>
               )}
@@ -132,28 +143,69 @@ export default function RunnerPage() {
             </Card>
           </div>
 
-          <Card title="Current queue" subtitle="Every active story, what it is waiting on, and why" pad={false}>
-            {d.queue.length ? (
-              <table className="w-full text-[12.5px]">
-                <thead><tr className="text-left text-ink-3 border-y border-line"><th className="font-medium px-4 py-2">Story</th><th className="font-medium py-2 w-[330px]">Pipeline</th><th className="font-medium py-2">Deadline</th><th className="font-medium py-2">Status & reason</th><th className="w-28" /></tr></thead>
-                <tbody>{d.queue.map((s: any) => {
-                  const running = s.stages.find((x: any) => x.job?.status === 'running');
-                  return (
-                    <tr key={s.id} className="border-b border-line last:border-0 align-middle">
-                      <td className="px-4 py-2.5"><Link href={`/story?story=${s.id}`} className="flex items-center gap-2.5 hover:text-gold"><Thumb src={s.thumbnail} className="w-14" /><span className="line-clamp-2 max-w-[260px]">{s.title}</span></Link></td>
-                      <td className="py-2.5 pr-4"><StageBar stages={s.stages} compact />
-                        {running && <div className="mt-1.5 flex items-center gap-2"><Progress value={running.job.progress} className="flex-1" /><span className="text-[11px] text-ink-3 tabular w-8">{running.job.progress}%</span></div>}
-                      </td>
-                      <td className="py-2.5 text-ink-2 whitespace-nowrap">{s.slot ? <><div>{fmt.dt(s.slot, d.settings.timezone)}</div><div className={cn('text-[11px]', Date.parse(s.slot) - Date.now() < 36e5 * d.settings.prepHours && s.status === 'in_production' ? 'text-warn' : 'text-ink-3')}>{fmt.until(s.slot)}</div></> : <span className="text-ink-3">Unscheduled</span>}</td>
-                      <td className="py-2.5 pr-3"><StatusBadge status={s.status} phase={s.phase} /><div className={cn('text-[11.5px] mt-1 line-clamp-2 max-w-[340px]', s.status === 'blocked' ? 'text-bad' : 'text-ink-3')}>{s.reason}</div></td>
-                      <td className="py-2.5 pr-4 text-right">
-                        {s.status === 'blocked' && <ActionButton size="sm" action={() => api(`/api/stories/${s.id}/action`, { body: { action: 'unblock' } })} success="Unblocked — retrying" onDone={q.reload}>Retry</ActionButton>}
-                        {s.status === 'awaiting_approval' && <Link href={`/qc?story=${s.id}`}><Button size="sm" variant="primary">Review</Button></Link>}
-                      </td>
-                    </tr>);
-                })}</tbody>
-              </table>
-            ) : <Empty title="Queue is empty">{state === 'running' ? (d.ideasAvailable ? 'Stories enter production when a slot’s preparation window opens.' : 'No ideas in the inbox — discovery runs automatically.') : 'Resume the runner, or start a story manually from Discover.'}</Empty>}
+          <Card title="Current queue" subtitle="Every job, its stage, and its status" pad={false}>
+            {(() => {
+              const rows: any[] = [];
+              for (const s of d.queue) {
+                for (const st of s.stages) {
+                  if (st.job) rows.push({ story: s, stage: st.stage, job: st.job });
+                }
+              }
+              const running = rows.filter((r: any) => r.job.status === 'running');
+              const queued = rows.filter((r: any) => r.job.status === 'queued');
+              const done = rows.filter((r: any) => r.job.status === 'done');
+              const failed = rows.filter((r: any) => r.job.status === 'failed');
+              const concurrency = d.settings?.concurrency ?? 5;
+              return (
+                <>
+                  <div className="px-4 py-2 border-b border-line bg-surface-2">
+                    <div className="flex flex-wrap items-center gap-4 text-[12px]">
+                      <span className="font-medium text-ink-2">Active {running.length}/{concurrency}</span>
+                      <span className="text-ink-3">·</span>
+                      <span className="font-medium text-ink-2">{queued.length} queued</span>
+                      <span className="text-ink-3">·</span>
+                      <span className="font-medium text-ink-2">{done.length} completed</span>
+                      <span className="text-ink-3">·</span>
+                      <span className="font-medium text-ink-2">{failed.length} failed</span>
+                      <span className="ml-auto text-ink-3">Runner {d.settings.state}</span>
+                    </div>
+                  </div>
+                  {rows.length ? (
+                    <table className="w-full text-[12.5px]">
+                      <thead>
+                        <tr className="text-left text-ink-3 border-y border-line">
+                          <th className="font-medium px-4 py-2">Story</th>
+                          <th className="font-medium px-4 py-2 w-[180px]">Stage</th>
+                          <th className="font-medium px-4 py-2 w-[140px]">Status</th>
+                          <th className="font-medium px-4 py-2 w-[120px]">Progress</th>
+                          <th className="font-medium px-4 py-2 w-[150px]">Started / elapsed</th>
+                          <th className="font-medium px-4 py-2 text-right w-[320px]">Error</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((r: any) => {
+                          const { story, stage, job } = r;
+                          const label = jobStatusLabel(job, story.status);
+                          const tone = jobStatusTone(job, story.status);
+                          const started = job.started_at ? fmt.dt(job.started_at, d.settings.timezone) : '—';
+                          const elapsed = job.started_at && job.status === 'running' ? fmt.dur((Date.now() - Date.parse(job.started_at)) / 1000) : '';
+                          return (
+                            <tr key={job.id} className="border-b border-line last:border-0 align-middle">
+                              <td className="px-4 py-2.5"><Link href={`/story?story=${story.id}`} className="flex items-center gap-2.5 hover:text-gold"><Thumb src={story.thumbnail} className="w-14" /><span className="line-clamp-1 max-w-[260px]">{story.title}</span></Link></td>
+                              <td className="py-2.5 pr-4"><span className="text-[11.5px] font-medium text-ink-2">{STAGE_LABEL[stage] || stage}</span></td>
+                              <td className="py-2.5"><Badge tone={tone}>{label}</Badge></td>
+                              <td className="py-2.5">{job.status === 'running' || job.status === 'done' ? (<><Progress value={job.progress} className="w-24 h-4" /><span className="ml-1 text-[11px] text-ink-3 tabular">{job.progress}%</span></>) : <span className="text-ink-3">—</span>}</td>
+                              <td className="py-2.5 text-[11.5px]">{started}{elapsed && job.status === 'running' ? <span className="block text-ink-3">+{elapsed}</span> : ''}</td>
+                              <td className="py-2.5 pr-4 text-right">{job.error && job.status === 'failed' ? <span className="text-[11px] text-bad line-clamp-1 max-w-[280px]">{job.error}</span> : <span className="text-ink-3">—</span>}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ) : <Empty title="Queue is empty">{d.settings.state === 'running' ? (d.ideasAvailable ? 'Stories enter production when a slot’s preparation window opens.' : 'No ideas in the inbox — discovery runs automatically.') : 'Resume the runner, or start a story manually from Discover.'}</Empty>}
+                </>
+              );
+            })()}
           </Card>
 
           <div className="grid grid-cols-12 gap-4" id="audit">
@@ -206,5 +258,38 @@ function SlotEditor({ slots, onChange }: { slots: string[]; onChange: (v: string
       <Button size="sm" icon={<Plus className="w-3 h-3" />} onClick={() => v && !slots.includes(v) && onChange([...slots, v].sort())}>Add slot</Button>
     </div>
   );
+}
+
+function jobStatusLabel(job: any, storyStatus: string): string {
+  if (storyStatus === 'awaiting_approval') return 'Awaiting Approval';
+  if (job.status === 'queued') return 'Queued';
+  if (job.status === 'running') {
+    switch (job.kind) {
+      case 'render': return 'Rendering';
+      case 'publish': return 'Uploading';
+      case 'voice': return 'Processing';
+      case 'research': return 'Researching';
+      case 'script': return 'Processing';
+      case 'footage': return 'Processing';
+      case 'qc': return 'Checking';
+      case 'package': return 'Packaging';
+      case 'discover': return 'Discovering';
+      default: return 'Starting';
+    }
+  }
+  if (job.status === 'done') return 'Completed';
+  if (job.status === 'failed') return 'Failed';
+  if (job.status === 'cancelled') return 'Cancelled';
+  return job.status;
+}
+
+function jobStatusTone(job: any, storyStatus: string): 'ok' | 'bad' | 'warn' | 'muted' | 'gold' {
+  if (storyStatus === 'awaiting_approval') return 'warn';
+  if (job.status === 'queued') return 'muted';
+  if (job.status === 'running') return 'gold';
+  if (job.status === 'done') return 'ok';
+  if (job.status === 'failed') return 'bad';
+  if (job.status === 'cancelled') return 'muted';
+  return 'muted';
 }
 
