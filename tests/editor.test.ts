@@ -156,3 +156,23 @@ test('when pictures run out, repeats are spread as far apart as possible (least 
   const gaps = seq.flatMap((m, k) => { const prev = seq.slice(0, k).lastIndexOf(m); return prev >= 0 ? [k - prev] : []; });
   assert.ok(Math.min(...gaps) >= 4, `every picture waits for the other three before it repeats (min gap ${Math.min(...gaps)})`);
 });
+
+test('long-form: documentary pacing and no more CC BY images than the description can credit', async () => {
+  const { LONGFORM_MAX_CREDITED, needsCredit } = await import('../src/server/edit');
+  const long = { ...script, sections: Array.from({ length: 12 }, (_, i) => ({ heading: `S${i}`, narration: 'The Zephyr Tourbillon in detail. '.repeat(6), query: 'Zephyr Tourbillon' })) };
+  const segs = [{ start: 0, end: 3 }, ...Array.from({ length: 12 }, (_, i) => ({ start: 3 + i * 40, end: 43 + i * 40 })), { start: 483, end: 486 }];
+  // 8 attribution images + 1 public-domain image per section: 96 that need credit, 12 that don't.
+  const candidates = Array.from({ length: 12 }, (_, i) => [
+    ...Array.from({ length: 8 }, (_, k) => ({ ...cand(`by${i}-${k}-${i}`, i), license: 'CC BY-SA 4.0', downloadUrl: `https://x/by${i}-${k}.jpg` })),
+    { ...cand(`pd${i}-${i}`, i), license: 'Public domain', downloadUrl: `https://x/pd${i}.jpg` },
+  ]).flat();
+  const shots = planShots({ id: 'lf', format: 'longform', footage: { entity: ENTITY, candidates, selection: {} } } as any, long, { version: 1, duration: 486, segments: segs }, new Set());
+  const media = shots.map(s => candidates.find(c => c.id === s.candidateId)!);
+  const credited = new Set(media.filter(needsCredit).map(c => c.downloadUrl));
+  assert.ok(credited.size <= LONGFORM_MAX_CREDITED, `${credited.size} credited images`);
+  assert.equal(new Set(media.filter(c => !needsCredit(c)).map(c => c.downloadUrl)).size, 12, 'every credit-free image is still used');
+  const avg = shots.reduce((a, s) => a + s.duration, 0) / shots.length;
+  assert.ok(avg >= 5.5 && avg <= 8, `average shot ${avg.toFixed(2)} s`);
+  const short = planShots({ id: 'sh', footage: { entity: ENTITY, candidates, selection: {} } } as any, long, { version: 1, duration: 486, segments: segs }, new Set());
+  assert.ok(short.length > shots.length, 'Shorts keep their faster cutting');
+});

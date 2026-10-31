@@ -920,13 +920,15 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
   // Credits come from the shots actually rendered (plus the music bed), not just the per-scene primary picks.
   const renderedIds = new Set(r.scenes.flatMap((x: any) => [x.candidateId, x.secondaryId]).filter(Boolean));
   const used = (story.footage?.candidates || []).filter((c: any) => (renderedIds.has(c.id) || (!r.scenes[0]?.shot && Object.values(story.footage.selection).includes(c.id))) && c.source !== 'library');
-  const credits = [...new Map(used.map((c: any) => [c.pageUrl || c.title, `• “${c.title}” by ${c.author || 'unknown'} — ${c.license || c.source}${c.pageUrl ? ` (${c.pageUrl})` : ''}`])).values()];
+  // Compact lines so every credit fits YouTube's 5,000 characters: Commons pages by their stable short link (?curid=).
+  const shortUrl = (c: any) => { const m = /^cm-(\d+)/.exec(c.id || ''); return c.source === 'wikimedia' && m ? `https://commons.wikimedia.org/?curid=${m[1]}` : c.pageUrl; };
+  const credits = [...new Map(used.map((c: any) => [c.pageUrl || c.title, `• ${c.title} — ${String(c.author || 'unknown').slice(0, 40)}, ${c.license || c.source}${shortUrl(c) ? ` ${shortUrl(c)}` : ''}`])).values()];
   if (r.music && !/owned/i.test(r.music.license || '')) credits.push(`• Music: “${r.music.title}” by ${r.music.author || 'unknown'} — ${r.music.license}${r.music.sourceUrl ? ` (${r.music.sourceUrl})` : ''}`);
   const description = [
     ...[meta.opening, meta.learn, meta.cta].filter(t => t && !unverified(t).length),
     sources.length ? `Sources:\n${sources.join('\n')}` : '',
     credits.length ? `Visual credits:\n${credits.join('\n')}` : '',
-    'Narration: AI voice (Kokoro). Script researched and reviewed before publishing.',
+    `Narration: AI voice (${({ orpheus: 'Orpheus', kokoro: 'Kokoro', macos_say: 'macOS' } as Record<string, string>)[story.narrations?.[0]?.provider] || 'synthetic'}). Script researched and reviewed before publishing.`,
     hashtags.filter(h => h.relevant).slice(0, 3).map(h => '#' + h.tag).join(' '),
   ].filter(Boolean).join('\n\n').slice(0, 4900);
 

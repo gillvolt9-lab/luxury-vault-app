@@ -24,7 +24,16 @@ export function coverage(needle: string, hay: string) {
 const UNITS: Record<string, number> = { zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
 const SCALES: Record<string, number> = { hundred: 100, thousand: 1e3, million: 1e6, billion: 1e9 };
 /** "thirty-six" → "36", "two hundred fifty" → "250", "1.5 million" stays digits. Words "one"/"a" alone are left as-is (too ambiguous). */
+// Ordinals from "third" up read as numbers ("fifteenth anniversary" = 15). "first"/"second" are left alone: "a second"
+// and "the first time" are not figures, and turning them into 1/2 would flag numbers that need verifying.
+const ORDINAL: Record<string, string> = { third: 'three', fifth: 'five', eighth: 'eight', ninth: 'nine', twelfth: 'twelve' };
+const ordinalsToCardinals = (text: string) => text.replace(/\b([a-z]+?)(ieth|th)\b|\b(third|fifth|eighth|ninth|twelfth)\b/gi, (m, stem, suf, irregular) => {
+  if (irregular) return ORDINAL[irregular.toLowerCase()];
+  const w = suf.toLowerCase() === 'ieth' ? `${stem}y` : stem;
+  return w.toLowerCase() in UNITS || w.toLowerCase() === 'hundred' || w.toLowerCase() in SCALES ? w : m;
+});
 export function wordsToDigits(text: string) {
+  text = ordinalsToCardinals(text);
   const re = new RegExp(`\\b((?:${[...Object.keys(UNITS), ...Object.keys(SCALES)].join('|')})(?:[\\s-]+(?:and[\\s-]+)?(?:${[...Object.keys(UNITS), ...Object.keys(SCALES)].join('|')}))*)\\b`, 'gi');
   return text.replace(re, m => {
     const words = m.toLowerCase().split(/[\s-]+/).filter(w => w !== 'and');

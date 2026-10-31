@@ -105,3 +105,11 @@ test('auto-recovery re-runs the stage that blocked — never footage for a story
   for (const st of [recorded, legacy]) { for (const j of jobs.list({ storyId: st.id })) jobs.cancel(j.id); docs.put('story', { id: st.id, status: 'archived', slot: null }); }
   assert.equal(classify(new Error('No script')), 'permanent', 'a missing upstream output is not retried');
 });
+
+test('ordinal words verify figures ("fifteenth anniversary" supports "15th"); first/second stay words', async () => {
+  const { numbersIn } = await import('../src/server/text');
+  assert.deepEqual(numbersIn('the fifteenth anniversary'), ['15']);
+  assert.deepEqual(numbersIn('the twentieth century and the fortieth birthday'), ['20', '40']);
+  assert.deepEqual(numbersIn('the first time, a second later, the third egg'), ['3']);
+  assert.deepEqual(numbersIn('a month of growth with fourth place'), ['4'], 'month/growth are not ordinals');
+});

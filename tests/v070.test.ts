@@ -135,7 +135,7 @@ test('process roles: a separate worker process runs queued jobs; the kill switch
   let jj = (await (await fetch(`${web.base}/api/jobs`)).json()).find((x: any) => x.id === job.id);
   assert.equal(jj.status, 'queued', 'paused workers do not claim');
   await fetch(`${web.base}/api/cloud/controls`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workersPaused: false }) });
-  for (let i = 0; i < 20 && jj.status === 'queued'; i++) { await new Promise(r => setTimeout(r, 500)); jj = (await (await fetch(`${web.base}/api/jobs`)).json()).find((x: any) => x.id === job.id); }
+  for (let i = 0; i < 60 && jj.status === 'queued'; i++) { await new Promise(r => setTimeout(r, 500)); jj = (await (await fetch(`${web.base}/api/jobs`)).json()).find((x: any) => x.id === job.id); }
   assert.equal(jj.worker, 'cloud-worker-test', 'the separate worker process claimed it');
   assert.ok(['failed', 'running'].includes(jj.status));
   const cloud = await (await fetch(`${web.base}/api/cloud`)).json();

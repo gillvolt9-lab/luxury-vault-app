@@ -26,6 +26,11 @@ export type Shot = {
 export type ShotEdit = Partial<Pick<Shot, 'candidateId' | 'motion' | 'transition' | 'focusX' | 'focusY' | 'zoom' | 'duration'>> & { callout?: null };
 
 const TARGET_SHOT = 3.4; // seconds; Shorts retention drops on static holds, so long sections get 2-3 cuts
+const LONGFORM_SHOT = 6.5; // documentary pacing: a still can hold longer when the narration explains it
+// ponytail: fixed budget — every CC BY image must be credited in a 5,000-character YouTube description (~130 chars per
+// credit line beside sources and copy). Public-domain images are free of it; compute from the real description if it binds.
+export const LONGFORM_MAX_CREDITED = 26;
+export const needsCredit = (c: any) => /\bby\b/i.test(c?.license || '');
 const CUT = 0.04;
 const REFRAMES: [number, number][] = [[0.3, 0.42], [0.7, 0.5], [0.5, 0.32], [0.45, 0.6]];        // a one-frame blend reads as a hard cut and keeps the xfade chain uniform
 const COMPARE = /\b(than|versus|vs\.?|compared|whereas|unlike|while the)\b/i;
@@ -60,7 +65,9 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
   const lastUse = new Map<string, number>(); // media → index of the shot that last showed it
   const shots: Shot[] = [];
   let splitUsed = false, sectionTransition = 0, reframes = 0;
-  const lastShotOf = (i: number, k: number) => i === n - 1 && k === Math.max(1, Math.min(8, Math.round((times[i].end - times[i].start) / TARGET_SHOT))) - 1;
+  const long = story.format === 'longform', target = long ? LONGFORM_SHOT : TARGET_SHOT;
+  const credited = new Set<string>(), maxCredited = long ? LONGFORM_MAX_CREDITED : Infinity;
+  const lastShotOf = (i: number, k: number) => i === n - 1 && k === Math.max(1, Math.min(8, Math.round((times[i].end - times[i].start) / target))) - 1;
   const entity = String(fx.entity || story.research?.entity || story.title || '');
 
   for (let i = 0; i < n; i++) {
@@ -69,7 +76,7 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
     const ranked = fx.candidates.filter((c: any) => c.section === i && usable(c)).sort((a: any, b: any) => rankOf(b) - rankOf(a));
     const chosen = fx.candidates.find((c: any) => c.id === fx.selection?.[i]);
     const pool = usable(chosen) ? [chosen, ...ranked.filter((c: any) => c.id !== chosen.id)] : ranked;
-    const count = Math.max(1, Math.min(8, Math.round(dur / TARGET_SHOT)));
+    const count = Math.max(1, Math.min(8, Math.round(dur / target)));
     // Hook: a fast first cut (≤2.4 s) on the strongest image, then the rest of the section.
     const lens = i === 0 && count > 1 ? [Math.min(2.4, dur * 0.4), ...Array(count - 1).fill((dur - Math.min(2.4, dur * 0.4)) / (count - 1))] : Array(count).fill(dur / count);
     const nums = numbersIn(sec.narration).filter(x => verifiedNums.has(x));
@@ -78,19 +85,22 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
     let t = start;
     for (let k = 0; k < count; k++) {
       const id = `s${i}-${k}`;
-      const fresh = pool.find((c: any) => !used.has(mediaKey(c)));
+      const fresh = pool.find((c: any) => !used.has(mediaKey(c)) && (!needsCredit(c) || credited.size < maxCredited));
       // Out of new media: re-frame an earlier shot, but never the one directly before this cut.
       const prevKey = shots.length ? shots[shots.length - 1].candidateId : null;
       const prevMedia = prevKey ? mediaKey(fx.candidates.find((c: any) => c.id === prevKey) || {}) : null;
       // Out of new media: the picture shown longest ago, so unavoidable repeats are spread as far apart as possible.
-      const stalest = [...pool].filter((c: any) => mediaKey(c) !== prevMedia).sort((a: any, b: any) => (lastUse.get(mediaKey(a)) ?? -1) - (lastUse.get(mediaKey(b)) ?? -1))[0];
-      const pick = fresh || stalest || pool[0] || null;
-      if (pick) { used.add(mediaKey(pick)); lastUse.set(mediaKey(pick), shots.length); }
+      const stalest = [...pool].filter((c: any) => mediaKey(c) !== prevMedia && (!needsCredit(c) || credited.has(mediaKey(c)) || credited.size < maxCredited)).sort((a: any, b: any) => (lastUse.get(mediaKey(a)) ?? -1) - (lastUse.get(mediaKey(b)) ?? -1))[0];
+      // Still nothing (budget spent, section pool exhausted): reuse an affordable picture from any section.
+      const anywhere = stalest ? null : fx.candidates.filter((c: any) => usable(c) && mediaKey(c) !== prevMedia && (!needsCredit(c) || credited.has(mediaKey(c)))).sort((a: any, b: any) => (lastUse.get(mediaKey(a)) ?? -1) - (lastUse.get(mediaKey(b)) ?? -1))[0];
+      const pick = fresh || stalest || anywhere || pool[0] || null;
+      if (pick) { used.add(mediaKey(pick)); lastUse.set(mediaKey(pick), shots.length); if (needsCredit(pick)) credited.add(mediaKey(pick)); }
       const reframe = !!pick && !fresh;
       let layout: Shot['layout'] = pick ? 'full' : 'card', secondaryId: string | null = null;
       // One comparison split per video: two distinct subject shots stacked when the narration compares.
       if (purpose === 'comparison' && !splitUsed && pick && k === count - 1) {
-        const other = pool.find((c: any) => mediaKey(c) !== mediaKey(pick) && (c.subject === 'exact' || c.subject === 'brand'));
+        const other = pool.find((c: any) => mediaKey(c) !== mediaKey(pick) && (c.subject === 'exact' || c.subject === 'brand') && (!needsCredit(c) || credited.has(mediaKey(c)) || credited.size < maxCredited));
+        if (other && needsCredit(other)) credited.add(mediaKey(other));
         if (other) { layout = 'split'; secondaryId = other.id; splitUsed = true; }
       }
       const still = pick?.kind !== 'video';
