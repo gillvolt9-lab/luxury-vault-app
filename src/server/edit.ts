@@ -34,7 +34,9 @@ export const needsCredit = (c: any) => /\bby\b/i.test(c?.license || '');
 const CUT = 0.04;
 const REFRAMES: [number, number][] = [[0.3, 0.42], [0.7, 0.5], [0.5, 0.32], [0.45, 0.6]];        // a one-frame blend reads as a hard cut and keeps the xfade chain uniform
 const COMPARE = /\b(than|versus|vs\.?|compared|whereas|unlike|while the)\b/i;
-const rankOf = (c: any) => ({ exact: 3, brand: 2, related: 1, none: 0 } as any)[c.subject] * 10 + c.relevance + (c.kind === 'video' ? 0.5 : 0);
+// Within the same subject tier, prefer pictures without a ShareAlike licence (BY-SA adaptations must carry the same
+// licence, which can conflict with YouTube's standard licence). Never outranks a better subject match.
+const rankOf = (c: any) => ({ exact: 3, brand: 2, related: 1, none: 0 } as any)[c.subject] * 10 + c.relevance + (c.kind === 'video' ? 0.5 : 0) - (/\bSA\b|ShareAlike/i.test(c.license || '') ? 0.3 : 0);
 export const mediaKey = (c: any) => c.originUrl || c.downloadUrl?.split('?')[0] || c.assetId || c.id;
 
 /** Section start/end on the narration timeline: hook rides on the first section, the ending on the last. */

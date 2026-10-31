@@ -176,3 +176,11 @@ test('long-form: documentary pacing and no more CC BY images than the descriptio
   const short = planShots({ id: 'sh', footage: { entity: ENTITY, candidates, selection: {} } } as any, long, { version: 1, duration: 486, segments: segs }, new Set());
   assert.ok(short.length > shots.length, 'Shorts keep their faster cutting');
 });
+
+test('ShareAlike pictures rank below equally good non-ShareAlike ones, never above a better subject match', () => {
+  const one = { ...script, sections: [script.sections[0]] };
+  const n1 = { version: 1, duration: 10, segments: [{ start: 0, end: 3 }, { start: 3, end: 8 }, { start: 8, end: 10 }] };
+  const plan = (cands: any[]) => planShots({ id: 'sa', footage: { entity: ENTITY, candidates: cands, selection: {} } } as any, one, n1, new Set())[0].candidateId;
+  assert.equal(plan([{ ...cand('sa-0', 0), license: 'CC BY-SA 4.0' }, { ...cand('by-0', 0), license: 'CC BY 4.0' }]), 'by-0');
+  assert.equal(plan([{ ...cand('sa-0', 0), license: 'CC BY-SA 4.0' }, { ...cand('br-0', 0, 'brand'), license: 'CC BY 4.0' }]), 'sa-0', 'subject match still wins');
+});

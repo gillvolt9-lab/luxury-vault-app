@@ -21,6 +21,7 @@ export default function StoryPage() {
             <StatusBadge status={s.status} phase={s.phase} />
             {s.status === 'idea' && <ActionButton variant="primary" action={act('start')} success="Production started" onDone={q.reload}>Start production</ActionButton>}
             {s.status === 'blocked' && <ActionButton variant="primary" action={act('unblock')} success="Retrying" onDone={q.reload}>Retry</ActionButton>}
+            {s.narrations?.[0]?.provider === 'orpheus' && !s.narrations[0].alignment?.method?.startsWith('forced') && !s.publication?.videoId && <ActionButton variant="ghost" action={act('retime_captions')} success="Captions re-timed — re-render queued" onDone={q.reload}>Re-time captions</ActionButton>}
             {s.status === 'approved' && <ActionButton variant="primary" action={act('publish_now')} success="Publish queued" onDone={q.reload}>Publish now</ActionButton>}
             {!['published', 'archived'].includes(s.status) && <ActionButton variant="ghost" action={act('archive')} success="Archived" onDone={q.reload}>Archive</ActionButton>}
           </>}>

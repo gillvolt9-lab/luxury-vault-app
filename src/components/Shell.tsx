@@ -49,7 +49,7 @@ function Logo() {
 
 function Sidebar({ counts }: { counts: Record<string, number> }) {
   const path = usePathname();
-  const badge: Record<string, number | undefined> = { '/qc': counts.awaiting_approval || undefined, '/runner': counts.blocked || undefined };
+  const badge: Record<string, number | undefined> = { '/qc': counts.awaiting_approval || undefined, '/runner': counts.blocked || undefined, '/diagnostics': counts.problems || undefined };
   const item = (n: { name: string; href: string; icon: any }) => {
     const active = n.href === '/' ? path === '/' : path.startsWith(n.href);
     const Icon = n.icon;
@@ -60,7 +60,7 @@ function Sidebar({ counts }: { counts: Record<string, number> }) {
         {active && <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-gold" />}
         <Icon className={cn('w-[15px] h-[15px] shrink-0', active ? 'text-gold' : 'text-ink-3 group-hover:text-ink-2')} />
         <span className="truncate flex-1">{n.name}</span>
-        {badge[n.href] ? <span className={cn('text-[10px] px-1.5 rounded-full tabular', n.href === '/runner' ? 'bg-bad/15 text-bad' : 'bg-warn/15 text-warn')}>{badge[n.href]}</span> : null}
+        {badge[n.href] ? <span className={cn('text-[10px] px-1.5 rounded-full tabular', n.href === '/runner' || n.href === '/diagnostics' ? 'bg-bad/15 text-bad' : 'bg-warn/15 text-warn')}>{badge[n.href]}</span> : null}
       </Link>
     );
   };

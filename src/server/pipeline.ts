@@ -11,7 +11,7 @@ import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit
 import { runTextReviews, applyReviews } from './reviewers';
 import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
 import { tokens, subjectTokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore, silenceCuts } from './text';
-import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter, mixGraph, peakDb, orpheusSynthesize } from './media';
+import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter, mixGraph, peakDb, orpheusSynthesize, orpheusAlign } from './media';
 
 // Package (thumbnail + metadata) runs before QC so the final gate can verify every deliverable.
 export const STAGES = ['research', 'script', 'voice', 'footage', 'render', 'package', 'qc', 'publish'] as const;
@@ -52,6 +52,32 @@ export async function captionTrack(cards: string[], cues: { start: number; end: 
   const list = path.join(dir, 'captions.ffconcat');
   writeFileSync(list, lines.join('\n') + '\n');
   return list;
+}
+
+/** Captions from word timings. Method labels say exactly where the timings came from; QC judges them. */
+function captionsFromWords(story: Doc, text: string, words: any[], duration: number, source: 'kokoro' | 'forced' | 'sentence', forced: { aligned_words: number; total_words: number; method: string } | null, wordsFile: string) {
+  const s = getSettings();
+  const al = alignWords(text, words, duration);
+  const entity = (story.research?.entity || '').split(/\s+/).filter((w: string) => w.length > 2);
+  const cues = cuesFromWords(al.words, { maxWords: s.captions.wordsPerCaption, maxChars: s.captions.maxChars, emphasis: s.captions.highlight ? entity : [] });
+  const forcedPct = forced ? forced.aligned_words / Math.max(1, forced.total_words) : 1;
+  const method = source === 'kokoro' ? 'kokoro word timestamps' : source === 'forced' ? forced!.method : 'orpheus sentence-exact timing (words proportional within each sentence)';
+  writeFileSync(wordsFile, JSON.stringify(al.words));
+  return { cues, alignment: { method, matchedPct: +Math.min(al.matchedPct, forcedPct).toFixed(3), ...(forced ? { alignedWords: forced.aligned_words, totalWords: forced.total_words } : {}) } as any };
+}
+
+/** Re-time an existing Orpheus narration's captions by forced alignment — no re-voicing; the render is redone. */
+export async function retimeCaptions(story: Doc) {
+  const n = story.narrations?.[0];
+  if (!n || n.provider !== 'orpheus' || !n.tts?.rawFile) throw new Error('Only Orpheus narrations can be re-timed (Kokoro already has word timestamps)');
+  const sc = currentScript(story); if (!sc) throw new Error('No script');
+  const forced = await orpheusAlign(abs(n.tts.rawFile));
+  const p = await probe(abs(n.file));
+  const { cues, alignment } = captionsFromWords(story, narrationText(sc), forced.words, p.duration, 'forced', forced, abs(n.file).replace(/\.m4a$/, '.words.json'));
+  writeFileSync(abs(n.srt), toSrt(cues)); if (n.vtt) writeFileSync(abs(n.vtt), toVtt(cues));
+  docs.put('story', { id: story.id, narrations: [{ ...n, cues, alignment: { ...alignment, timedWords: n.alignment?.timedWords }, retimedAt: new Date().toISOString() }, ...(story.narrations.slice(1))] });
+  events.log('success', 'voice', `Captions re-timed by forced alignment: ${forced.aligned_words}/${forced.total_words} words (${forced.elapsed_s}s)`, story.id);
+  return alignment;
 }
 
 const storyDir = (id: string) => { const d = path.join(MEDIA_DIR, 'stories', id); mkdirSync(d, { recursive: true }); return d; };
@@ -246,6 +272,7 @@ export async function voice(story: Doc, report: Report) {
   let kk: Awaited<ReturnType<typeof kokoroSynthesize>> | null = null;
   let speed = s.voice.kokoroSpeed;
   let pacing: any = null;
+  let forced: Awaited<ReturnType<typeof orpheusAlign>> | null = null;
   // Pacing: Kokoro leaves ~0.3s of lead-in and ~1.1s between sentences, which reads as dead air on a Short.
   // Shorten pauses over 0.5s to 0.32s and remap every word/segment timestamp so captions and cuts stay in sync.
   const synth = async () => {
@@ -265,6 +292,9 @@ export async function voice(story: Doc, report: Report) {
       const raw = await orpheusSynthesize(segments.map(t => applyPronunciations(t, s.pronunciations)), wav, vName, lv.orpheusModel || 'mlx-community/orpheus-3b-0.1-ft-4bit');
       kk = { ...raw, master: wav } as any;
       await normalizeAudio(wav, file, lv.longformLufs ?? -16);
+      report(60, 'Aligning every word to the audio for caption timing');
+      try { forced = await orpheusAlign(wav); kk = { ...kk!, words: forced.words }; }
+      catch (e: any) { events.log('warn', 'voice', `Forced alignment unavailable (${e.message}) — captions use sentence-exact timing and QC will flag it`, story.id); }
     } catch (e: any) { throw new JobError(`Orpheus narration failed: ${e.message} — long-form never falls back to another voice`, /not installed/.test(e.message) ? 'permanent' : 'transient'); }
   }
   if (provider === 'kokoro') {
@@ -297,11 +327,8 @@ export async function voice(story: Doc, report: Report) {
   const lufs = await loudness(file);
   let cues: Cue[], alignment: any;
   if (kk && kk.words.length) {
-    const al = alignWords(text, kk.words, p.duration);
-    const entity = (story.research?.entity || '').split(/\s+/).filter((w: string) => w.length > 2);
-    cues = cuesFromWords(al.words, { maxWords: s.captions.wordsPerCaption, maxChars: s.captions.maxChars, emphasis: s.captions.highlight ? entity : [] });
-    alignment = { method: provider === 'orpheus' ? 'orpheus sentence-exact timing (words proportional within each sentence)' : 'kokoro word timestamps', matchedPct: +al.matchedPct.toFixed(3), timedWords: kk.timed_words };
-    writeFileSync(path.join(dir, `narration-v${version}.words.json`), JSON.stringify(al.words));
+    ({ cues, alignment } = captionsFromWords(story, text, kk.words, p.duration, provider === 'orpheus' ? (forced ? 'forced' : 'sentence') : 'kokoro', forced, path.join(dir, `narration-v${version}.words.json`)));
+    alignment.timedWords = kk.timed_words;
   } else {
     cues = buildCaptions(text, p.duration, s.captions.wordsPerCaption).map(c => ({ ...c, words: c.text.split(' ').length, highlight: null }));
     alignment = { method: 'proportional estimate (no word timestamps — fallback voice)', matchedPct: 0, uncertain: true };
@@ -815,11 +842,14 @@ export async function qc(story: Doc, report: Report) {
     const credited = !!story.package?.description?.includes(r.music.title);
     add('Rights', 'Music rights', m?.rights === 'cleared' && (credited || /cc0|public domain|owned/i.test(m?.license || '')) ? 'pass' : 'fail', m ? `“${m.title}” — ${m.license}${credited ? ', credited in description' : ' — not credited in description'}` : 'Music asset missing from library', r.music, 10);
   }
-  // Pacing: Shorts lose viewers on long static holds. Measured from the rendered shot list.
+  // Pacing: Shorts lose viewers on long static holds; long-form is documentary pacing (stills may hold while the
+  // narration explains them, but none should sit still for over 12 s). Measured from the rendered shot list.
   if (r.shotCount) {
     const longest = Math.max(...r.scenes.map((x: any) => x.duration));
     const firstCut = r.scenes[0]?.duration ?? 0;
-    add('Editing', 'Pacing', r.avgShot <= 4.5 && firstCut <= 3 ? 'pass' : r.avgShot <= 6 ? 'warn' : 'fail', `${r.shotCount} shots, average ${r.avgShot}s, longest ${longest.toFixed(1)}s, first cut at ${firstCut.toFixed(1)}s`, undefined, 8);
+    const lf = isLongform(story);
+    const ok = lf ? r.avgShot <= 8 && longest <= 12 && firstCut <= 3 : r.avgShot <= 4.5 && firstCut <= 3;
+    add('Editing', 'Pacing', ok ? 'pass' : r.avgShot <= (lf ? 10 : 6) ? 'warn' : 'fail', `${r.shotCount} shots, average ${r.avgShot}s, longest ${longest.toFixed(1)}s, first cut at ${firstCut.toFixed(1)}s`, undefined, 8);
     const repeats = r.scenes.filter((x: any, k: number) => k && x.sourceFile && x.sourceFile === r.scenes[k - 1].sourceFile && !x.reframe);
     add('Editing', 'Shot variety', repeats.length ? 'warn' : 'pass', repeats.length ? `${repeats.length} back-to-back repeat(s) of the same source` : `${new Set(r.scenes.map((x: any) => x.motion)).size} motion styles, transitions: ${r.transitions}`, undefined, 6);
   }
@@ -831,7 +861,7 @@ export async function qc(story: Doc, report: Report) {
     add('Voice', 'Long-form narrator', tts.provider === 'orpheus' && tts.voice === lvName ? 'pass' : 'fail', tts.provider === 'orpheus' ? `Orpheus ${tts.voice} (${tts.model})` : `Narration came from ${tts.provider} (${tts.voice}); long-form requires Orpheus ${lvName}`, tts, 15);
   } else add('Voice', 'Kokoro voice used', tts.provider === 'kokoro' && tts.voice === wantVoice ? 'pass' : s.voice.requireKokoro ? 'fail' : 'warn', tts.provider === 'kokoro' ? `Kokoro ${tts.voice} (${tts.model}, v${tts.engineVersion}, ${tts.speed}×)` : `Narration came from ${tts.provider} (${tts.voice}), not Kokoro ${wantVoice}`, tts, 15);
   const al = nar?.alignment || {};
-  add('Captions', 'Caption sync method', al.method?.startsWith('kokoro') && al.matchedPct >= s.captions.minSyncPct ? 'pass' : al.uncertain ? 'warn' : 'fail', `${al.method || 'unknown'}${al.matchedPct != null ? ` — ${Math.round(al.matchedPct * 100)}% of script words matched to spoken word timestamps` : ''}`, al, 12);
+  add('Captions', 'Caption sync method', (al.method?.startsWith('kokoro') || al.method?.startsWith('forced alignment')) && al.matchedPct >= s.captions.minSyncPct ? 'pass' : al.uncertain ? 'warn' : 'fail', `${al.method || 'unknown'}${al.matchedPct != null ? ` — ${Math.round(al.matchedPct * 100)}% of script words matched to spoken word timestamps` : ''}`, al, 12);
   const silences = d.silence.filter(x => (x.end ?? p.duration) - x.start >= 1.2);
   const cuesInSilence = cues.filter((c: any) => silences.some(z => c.start >= z.start && c.end <= (z.end ?? p.duration)));
   add('Captions', 'Captions vs audio', cuesInSilence.length ? 'fail' : 'pass', cuesInSilence.length ? `${cuesInSilence.length} caption(s) shown during silence (audio/caption mismatch)` : 'Every caption overlaps speech', cuesInSilence.slice(0, 5));

@@ -95,3 +95,10 @@ export function diagnostics(now = Date.now()) {
   findings.sort((a, b) => order[a.severity] - order[b.severity]);
   return { at: new Date(now).toISOString(), ok: !findings.some(f => f.severity !== 'info'), findings };
 }
+
+let memo: { at: number; n: number } = { at: 0, n: 0 };
+/** Problems needing attention (critical + warning), cached 30 s — the sidebar polls it every 10 s. */
+export function problemCount(now = Date.now()) {
+  if (now - memo.at > 30_000) memo = { at: now, n: diagnostics(now).findings.filter(f => f.severity !== 'info').length };
+  return memo.n;
+}

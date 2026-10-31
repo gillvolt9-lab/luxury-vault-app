@@ -126,7 +126,10 @@ export async function kokoroSynthesize(segments: string[], wavOut: string, voice
 // ---------------------------------------------------------------- Orpheus (long-form narration, local, Apple Silicon)
 const ORPHEUS_DIR = process.env.LV_ORPHEUS_DIR || path.join(DATA_DIR, 'tts', 'orpheus');
 const ORPHEUS_PY = path.join(ORPHEUS_DIR, 'venv', 'bin', 'python');
-const orpheusScript = () => [process.env.LV_RESOURCES && path.join(process.env.LV_RESOURCES, 'orpheus_tts.py'), path.join(process.cwd(), 'scripts', 'orpheus_tts.py')].find(p => p && existsSync(p)) || null;
+const resource = (name: string) => [process.env.LV_RESOURCES && path.join(process.env.LV_RESOURCES, name), path.join(process.cwd(), 'scripts', name)].find(p => p && existsSync(p)) || null;
+const orpheusScript = () => resource('orpheus_tts.py');
+export const ALIGNER_MODEL = 'mlx-community/Qwen3-ForcedAligner-0.6B-8bit';
+export const alignerReady = () => existsSync(ORPHEUS_PY) && !!resource('align_words.py') && existsSync(path.join(ORPHEUS_DIR, 'hf', 'hub', `models--${ALIGNER_MODEL.replace('/', '--')}`));
 export function orpheusStatus() {
   const script = orpheusScript();
   const modelCached = existsSync(path.join(ORPHEUS_DIR, 'hf', 'hub', 'models--mlx-community--orpheus-3b-0.1-ft-4bit'));
@@ -146,6 +149,21 @@ export async function orpheusSynthesize(segments: string[], wavOut: string, voic
     p.on('close', code => { clearTimeout(t); code === 0 ? resolve() : reject(new Error(`Orpheus exited ${code}: ${err.split('\n').filter(l => /Error|error:/.test(l)).slice(-2).join(' | ') || err.slice(-300)}`)); });
   });
   return JSON.parse(readFileSync(meta, 'utf8'));
+}
+
+/** Real word timestamps for an Orpheus narration: each spoken sentence force-aligned to its text (local, ~35 s for 8 min). */
+export async function orpheusAlign(wav: string): Promise<{ words: { word: string; start: number; end: number; segment: number }[]; aligned_words: number; total_words: number; method: string; elapsed_s: number }> {
+  if (!alignerReady()) throw new Error(`Forced aligner not installed (${ALIGNER_MODEL} in ${ORPHEUS_DIR}/hf)`);
+  const base = wav.replace(/\.wav$/, ''), spec = `${base}.align-spec.json`, out = `${base}.aligned.json`;
+  writeFileSync(spec, JSON.stringify({ wav, orpheus_json: `${base}.orpheus.json`, orpheus_spec: `${base}.orpheus-spec.json`, model: ALIGNER_MODEL, out_json: out }));
+  await new Promise<void>((resolve, reject) => {
+    const p = spawn(ORPHEUS_PY, ['-I', resource('align_words.py')!, spec], { env: { ...process.env, HF_HOME: path.join(ORPHEUS_DIR, 'hf'), HF_HUB_OFFLINE: '1', TOKENIZERS_PARALLELISM: 'false', PYTHONWARNINGS: 'ignore' } });
+    let err = ''; p.stderr.on('data', d => { err = (err + d).slice(-4000); });
+    const t = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('Forced alignment timed out after 20 min')); }, 20 * 60_000);
+    p.on('error', e => { clearTimeout(t); reject(e); });
+    p.on('close', code => { clearTimeout(t); code === 0 ? resolve() : reject(new Error(`Aligner exited ${code}: ${err.split('\n').filter(l => /Error/.test(l)).slice(-2).join(' | ') || err.slice(-300)}`)); });
+  });
+  return JSON.parse(readFileSync(out, 'utf8'));
 }
 
 export async function narrate(text: string, out: string, voice: string, rate: number, targetLufs: number) {

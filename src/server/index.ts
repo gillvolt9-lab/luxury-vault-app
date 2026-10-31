@@ -1,4 +1,5 @@
 // Luxury Vault local service: JSON API + static UI + media, bound to 127.0.0.1.
+import { problemCount } from './diagnostics';
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'node:path';
 import os from 'node:os';
@@ -107,7 +108,7 @@ app.get('/api/overview', h(async () => {
   const today = new Date().toISOString().slice(0, 10);
   return {
     runner: { state: s.runner.state, nextSlot: upcomingSlots()[0] || null, approval: s.runner.approval },
-    counts: Object.fromEntries(['idea', 'in_production', 'awaiting_approval', 'approved', 'blocked', 'published', 'uploaded', 'dry_run'].map(k => [k, all.filter(x => x.status === k).length])),
+    counts: { ...Object.fromEntries(['idea', 'in_production', 'awaiting_approval', 'approved', 'blocked', 'published', 'uploaded', 'dry_run'].map(k => [k, all.filter(x => x.status === k).length])), problems: problemCount() },
     rendersToday: allJobs.filter(j => j.kind === 'render' && j.status === 'done' && j.finished_at?.startsWith(today)).length,
     queue: { queued: allJobs.filter(j => j.status === 'queued').length, running: allJobs.filter(j => j.status === 'running').length, failed24h: allJobs.filter(j => j.status === 'failed' && Date.now() - Date.parse(j.finished_at || j.created_at) < 864e5).length },
     pipeline: STAGES.map(st => ({ stage: st, count: all.filter(x => x.status === 'in_production' && nextStage(x) === st).length })),
@@ -290,6 +291,15 @@ app.post('/api/stories/:id/action', h(async req => {
       docs.put('story', { id: st.id, status: back, blockedReason: null });
       if (getSettings().runner.state !== 'running' && back === 'in_production' && !(last?.status === 'failed')) jobs.enqueue(st.id, ns || 'research');
       log('Unblocked — retrying'); break;
+    }
+    case 'retime_captions': {
+      // Long-form: re-align caption timing to the existing narration (no re-voicing), then re-render.
+      if (st.publication?.videoId) throw new Error('Already published');
+      const al = await (await import('./pipeline')).retimeCaptions(st);
+      invalidateFrom(docs.get('story', st.id)!, 'render');
+      jobs.enqueue(st.id, 'render', { maxAttempts: getSettings().runner.maxAttempts, priority: 3 });
+      docs.put('story', { id: st.id, status: 'in_production', blockedReason: null });
+      log(`Captions re-timed (${Math.round(al.matchedPct * 100)}% of words force-aligned) — re-render queued`); break;
     }
     case 'rerun': {
       if (!STAGES.includes(stage) || stage === 'publish') throw new Error('Invalid stage');
