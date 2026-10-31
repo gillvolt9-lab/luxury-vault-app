@@ -65,6 +65,8 @@ export const DEFAULT_SETTINGS = {
   autonomy: { enabled: false, enabledAt: null as string | null } as Record<string, any>,
   // Cloud operation. mode: local = this Mac only; hybrid = a remote coordinator owns queue/schedule and this Mac
   // contributes local AI work; cloud = this instance is the always-on coordinator. Nothing is provisioned from here.
+  // Resource manager: per-class concurrent job limits and an application-level memory budget (scheduling rule, not an OS limit).
+  resources: { maxRenders: 1, maxNarration: 1, maxQc: 1, maxLight: 4, ramBudgetGb: 6, ramReserveGb: 2, minFreeDiskGb: 5 },
   cloud: { mode: 'local' as 'local' | 'hybrid' | 'cloud', coordinatorUrl: '', workersPaused: false, maxRendersPerDay: 6, computeUsdPerHour: 0, fixedMonthlyUsd: 0, monthlyComputeBudgetUsd: 20,
     storage: { endpoint: '', bucket: '', region: 'auto', backups: false, archiveDeliverables: false, backupKeep: 14 } as Record<string, any>,
     hybridKinds: ['research', 'script'] as string[] },
@@ -148,6 +150,10 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   const q: any = cur.qc;
   if (!Array.isArray(q.textReviewers) || q.textReviewers.length > 3 || !q.textReviewers.every((x: any) => PROVIDER_IDS.includes(x))) throw new Error('qc.textReviewers: up to 3 known provider ids');
   if (!['warn', 'review'].includes(q.reviewerFailure)) throw new Error('qc.reviewerFailure must be warn or review');
+  const rs: any = (cur as any).resources;
+  for (const [k, lo, hi] of [['maxRenders', 1, 4], ['maxNarration', 1, 4], ['maxQc', 1, 4], ['maxLight', 1, 12], ['ramBudgetGb', 1, 64], ['ramReserveGb', 0.5, 16], ['minFreeDiskGb', 1, 200]] as const) {
+    const v = Number(rs[k]); if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`resources.${k} must be between ${lo} and ${hi}`); rs[k] = v;
+  }
   const nt = cur.notifications;
   if (nt.emailTo && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(nt.emailTo)) throw new Error('Invalid notification email address');
   if (nt.emailFrom && !/^[^<>]*<?[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+>?$/.test(nt.emailFrom)) throw new Error('Invalid sender address');

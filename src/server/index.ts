@@ -396,6 +396,7 @@ app.patch('/api/stories/:id/edit', h(req => {
 app.post('/api/acceptance', h(req => startAcceptance(req.body?.title)));
 app.get('/api/acceptance', h(() => acceptanceRuns()));
 // ---- Autonomous Mode
+app.get('/api/resources', h(() => import('./resources').then(m => m.snapshot())));
 app.get('/api/qc/reviewers', h(() => import('./reviewers').then(m => m.reviewerOptions())));
 // Small, real test review (text only, ~1 request) to confirm the provider answers in the required format.
 app.post('/api/qc/reviewers/:id/test', h(async req => {
@@ -579,8 +580,9 @@ app.get('/api/jobs', h(req => {
 }));
 app.post('/api/jobs/:id/:action', h(req => {
   const id = P(req, 'id'), action = P(req, 'action');
-  const ok = action === 'retry' ? jobs.retry(id) : action === 'cancel' ? jobs.cancel(id) : (() => { throw new Error('Unknown action'); })();
-  if (!ok) throw new Error(action === 'retry' ? 'Only failed/cancelled jobs with no live duplicate can be retried' : 'Job is not active');
+  const ok = action === 'retry' ? jobs.retry(id) : action === 'cancel' ? jobs.cancel(id) : action === 'pause' ? jobs.pause(id) : action === 'resume' ? jobs.resume(id)
+    : action === 'priority' ? jobs.setPriority(id, Number(req.body?.priority)) : (() => { throw new Error('Unknown action'); })();
+  if (!ok) throw new Error(action === 'retry' ? 'Only failed/cancelled jobs with no live duplicate can be retried' : action === 'pause' ? 'Only queued jobs can be paused (a running job can be cancelled)' : action === 'resume' ? 'Job is not paused' : action === 'priority' ? 'Priority can be changed on queued or paused jobs' : 'Job is not active');
   const j = jobs.get(id)!;
   if (action === 'retry') { const st = docs.get('story', j.story_id); if (st?.status === 'blocked') docs.put('story', { id: st.id, status: 'in_production', blockedReason: null }); }
   events.log('info', 'jobs', `Job ${j.kind} ${action}`, j.story_id === '_system' ? undefined : j.story_id);

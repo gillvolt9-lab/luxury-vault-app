@@ -63,6 +63,12 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 const jobCols = (sql.prepare('PRAGMA table_info(jobs)').all() as any[]).map(c => c.name);
 if (!jobCols.includes('error_class')) sql.exec(`ALTER TABLE jobs ADD COLUMN error_class TEXT`);
 if (!jobCols.includes('lease_until')) sql.exec(`ALTER TABLE jobs ADD COLUMN lease_until TEXT`);
+// Resource manager: per-job priority (higher first) and a 'paused' state that still counts as live (no duplicate stage).
+if (!jobCols.includes('priority')) sql.exec(`ALTER TABLE jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`);
+{
+  const idx = (sql.prepare(`SELECT sql FROM sqlite_master WHERE type='index' AND name='jobs_live'`).get() as any)?.sql || '';
+  if (!idx.includes("'paused'")) sql.exec(`DROP INDEX IF EXISTS jobs_live; CREATE UNIQUE INDEX jobs_live ON jobs(story_id, kind) WHERE status IN ('queued','running','paused');`);
+}
 
 /** Strip credentials from anything that is persisted or logged. */
 export function redact(s: string) {
@@ -130,7 +136,7 @@ export const docs = {
 };
 
 export type Job = {
-  id: string; story_id: string; kind: string; status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  id: string; story_id: string; kind: string; status: 'queued' | 'running' | 'paused' | 'done' | 'failed' | 'cancelled'; priority?: number;
   attempts: number; max_attempts: number; progress: number; worker: string | null; target: string;
   error: string | null; error_class: ErrorClass | null; lease_until: string | null; detail: string | null; not_before: string | null; created_at: string;
   started_at: string | null; finished_at: string | null; heartbeat_at: string | null;
@@ -145,10 +151,10 @@ export const jobs = {
   },
   get(id: string) { return sql.prepare('SELECT * FROM jobs WHERE id=?').get(id) as Job | undefined; },
   /** Enqueue unless a live job for this story+kind exists (idempotent). */
-  enqueue(storyId: string, kind: string, opts: { target?: string; maxAttempts?: number } = {}): Job | null {
+  enqueue(storyId: string, kind: string, opts: { target?: string; maxAttempts?: number; priority?: number } = {}): Job | null {
     const id = uid();
-    const r = sql.prepare(`INSERT OR IGNORE INTO jobs(id,story_id,kind,target,max_attempts,created_at) VALUES(?,?,?,?,?,?)`)
-      .run(id, storyId, kind, opts.target || 'any', opts.maxAttempts ?? 3, now());
+    const r = sql.prepare(`INSERT OR IGNORE INTO jobs(id,story_id,kind,target,max_attempts,created_at,priority) VALUES(?,?,?,?,?,?,?)`)
+      .run(id, storyId, kind, opts.target || 'any', opts.maxAttempts ?? 3, now(), Math.round(opts.priority ?? 0));
     return r.changes ? this.get(id)! : null;
   },
   /** Atomically claim the oldest eligible job for a worker. */
@@ -158,10 +164,14 @@ export const jobs = {
     const lease = new Date(Date.now() + 5 * 60_000).toISOString();
     const r = sql.prepare(`UPDATE jobs SET status='running', worker=?, attempts=attempts+1, started_at=?, heartbeat_at=?, lease_until=?, error=NULL, error_class=NULL, progress=0
       WHERE id=(SELECT id FROM jobs WHERE status='queued' AND kind IN (${ph}) AND target IN ('any', ?)
-        AND (not_before IS NULL OR not_before<=?) ORDER BY created_at LIMIT 1) RETURNING *`)
+        AND (not_before IS NULL OR not_before<=?) ORDER BY priority DESC, created_at LIMIT 1) RETURNING *`)
       .get(worker, now(), now(), lease, ...kinds, target, now());
     return (r as Job) || null;
   },
+  /** Pause/resume affect queued jobs only (a running job is cancelled, never frozen mid-render). */
+  pause(id: string) { return sql.prepare(`UPDATE jobs SET status='paused' WHERE id=? AND status='queued'`).run(id).changes > 0; },
+  resume(id: string) { return sql.prepare(`UPDATE jobs SET status='queued' WHERE id=? AND status='paused'`).run(id).changes > 0; },
+  setPriority(id: string, priority: number) { return sql.prepare(`UPDATE jobs SET priority=? WHERE id=? AND status IN ('queued','paused')`).run(Math.max(-10, Math.min(10, Math.round(priority))), id).changes > 0; },
   /** Progress also renews the lease. Returns false if the caller no longer owns the job. */
   progress(id: string, progress: number, detail?: string, worker?: string) {
     const lease = new Date(Date.now() + 5 * 60_000).toISOString();
@@ -192,7 +202,7 @@ export const jobs = {
     try { return sql.prepare(`UPDATE jobs SET status='queued', attempts=0, error=NULL, not_before=NULL, worker=NULL, finished_at=NULL WHERE id=? AND status IN ('failed','cancelled')`).run(id).changes > 0; }
     catch { return false; }
   },
-  cancel(id: string) { return sql.prepare(`UPDATE jobs SET status='cancelled', finished_at=? WHERE id=? AND status IN ('queued','running')`).run(now(), id).changes > 0; },
+  cancel(id: string) { return sql.prepare(`UPDATE jobs SET status='cancelled', finished_at=? WHERE id=? AND status IN ('queued','running','paused')`).run(now(), id).changes > 0; },
   cancelQueued() { return sql.prepare(`UPDATE jobs SET status='cancelled', finished_at=? WHERE status='queued'`).run(now()).changes as number; },
   /** Requeue running jobs whose worker stopped heartbeating (offline recovery). */
   reapStale(ms: number) {

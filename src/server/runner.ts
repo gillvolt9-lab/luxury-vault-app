@@ -8,6 +8,7 @@ import { getSettings, updateSettings } from './settings';
 import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript } from './pipeline';
 import { notifyEvent, deliverQueued } from './notify';
 import { applyRetention } from './retention';
+import { admissible, policy as resourcePolicy, memory as resMemory, disk as resDisk } from './resources';
 import { approvalIsCurrent, applyRemoteApprovals, dailyDigest } from './review';
 import { youtubeStatus, startUpload, finishUpload, setThumbnail, videos } from './youtube';
 import { statSync } from 'node:fs';
@@ -241,6 +242,9 @@ export function claimableKinds(kinds: string[]) {
 const LIGHT = ['discover', 'research', 'script', 'package', 'footage'];
 const HEAVY = ['voice', 'render', 'qc', 'publish'];
 const workerPool: (Job | null)[] = [];
+// Machine readings for admission, refreshed at most every 5 s (macOS tools are not called on every 2 s pass).
+let cachedReadings = { at: 0, memory: { availableGb: 99, pressure: 'unknown' } as any, disk: { freeGb: 999 } as any };
+const readings = () => { if (Date.now() - cachedReadings.at > 5000) { try { cachedReadings = { at: Date.now(), memory: resMemory(), disk: resDisk() }; } catch { /* keep last */ } } return cachedReadings; };
 
 /** Never rejects: a failure while *recording* a failure (e.g. disk full) must not crash the service.
  *  The job then stays "running" until its lease expires and the reaper requeues it. */
@@ -332,20 +336,21 @@ export function startLoops() {
     heartbeatLocal();
     setInterval(() => {
       if (!getSettings().runner.useLocal || handedOff()) return;
-      const concurrency = Math.max(1, Math.min(15, getSettings().runner.concurrency ?? 5));
-      while (workerPool.length < concurrency) workerPool.push(null);
-      while (workerPool.length > concurrency) workerPool.pop();
-      let running = jobs.list({ status: 'running' }).length;
+      // Resource-aware admission: per-class limits, memory budget/pressure and disk decide which kinds may start.
+      // Lowering a limit never touches running jobs: the pool only shrinks by dropping idle (null) slots.
+      const p = resourcePolicy();
+      while (workerPool.length < p.maxJobs) workerPool.push(null);
+      for (let i = workerPool.length - 1; i >= 0 && workerPool.length > p.maxJobs; i--) if (!workerPool[i]) workerPool.splice(i, 1);
       for (let i = 0; i < workerPool.length; i++) {
         if (workerPool[i]) continue;
-        if (running >= concurrency) break; // at concurrency limit: block new claims
-        const job = jobs.claim(LOCAL_WORKER, claimableKinds([...LIGHT, ...HEAVY]), 'local');
-        if (!job) continue;
+        const mine = workerPool.filter(Boolean) as Job[];
+        const gate = admissible(mine, readings().memory, readings().disk, p);
+        const job = jobs.claim(LOCAL_WORKER, claimableKinds(gate.allowed), 'local');
+        if (!job) break; // nothing admissible right now
         workerPool[i] = job;
-        running++;
         heartbeatLocal();
         const hb = setInterval(() => jobs.progress(job.id, jobs.get(job.id)?.progress ?? 0, undefined, LOCAL_WORKER), 30_000);
-        runJob(job, LOCAL_WORKER).finally(() => { clearInterval(hb); workerPool[i] = null; heartbeatLocal(); });
+        runJob(job, LOCAL_WORKER).finally(() => { clearInterval(hb); const k = workerPool.indexOf(job); if (k >= 0) workerPool[k] = null; heartbeatLocal(); });
       }
     }, 2_000);
   }
