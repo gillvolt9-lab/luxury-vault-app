@@ -246,3 +246,13 @@ test('stories can be created as long-form; an unknown format is rejected', async
   const bad = await call('POST', '/api/stories', { title: 'The Fabergé Imperial Eggs', format: 'movie' });
   assert.notEqual(bad.status, 200); assert.match(JSON.stringify(bad.body), /format must be/);
 });
+
+test('unblock resumes from the stage that blocked, even when that stage left output behind', async () => {
+  // a footage gate failure keeps the footage document, so "first stage without output" would wrongly be render
+  const st = m.docs.put('story', { title: 'Unblock stage test', status: 'blocked', blockedStage: 'footage', blockedReason: 'Footage not good enough',
+    research: { claims: [{ text: 'x' }] }, scripts: [{ version: 1, sections: [] }], scriptVersion: 1, narrations: [{ version: 1 }], footage: { candidates: [] } });
+  const r = await call('POST', `/api/stories/${st.id}/action`, { action: 'unblock' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const kinds = (await call('GET', '/api/jobs')).body.filter((j: any) => j.story_id === st.id && j.status === 'queued').map((j: any) => j.kind);
+  assert.deepEqual(kinds, ['footage']);
+});

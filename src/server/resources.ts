@@ -76,6 +76,13 @@ export function admissible(running: { kind: string }[], m: { availableGb: number
   return { allowed, held, committedGb: +committed.toFixed(1) };
 }
 
+/** The daily render cap (cloud.maxRendersPerDay) counted over renders started today (UTC). */
+export function renderCapReached() {
+  const today = new Date().toISOString().slice(0, 10);
+  const n = jobs.list({ limit: 300 }).filter(j => j.kind === 'render' && (j.status === 'done' || j.status === 'running') && (j.started_at || '').startsWith(today)).length;
+  return n >= getSettings().cloud.maxRendersPerDay;
+}
+
 /** Median duration per kind from finished jobs (real history), with sample count and a confidence label. */
 export function history(limit = 400) {
   const done = jobs.list({ status: 'done', limit }).filter(j => j.started_at && j.finished_at);
@@ -103,10 +110,11 @@ export function snapshot() {
   const cpu = cpuPercent();
   samples.push({ at: new Date().toISOString(), cpu, memAvailGb: m.availableGb, pressure: m.pressure, running: running.length, queued: queued.length });
   while (samples.length > 360) samples.shift(); // ~1 h at 10 s
-  const p = policy();
+  const p = policy(), gate = admissible(running, m, d, p);
+  if (renderCapReached()) { gate.held.render = `daily render cap of ${getSettings().cloud.maxRendersPerDay} reached — resumes 00:00 UTC`; gate.allowed = gate.allowed.filter(k => k !== 'render'); }
   return {
     at: new Date().toISOString(), cpu: { percent: cpu, cores: os.cpus().length, model: os.cpus()[0]?.model, load1: +os.loadavg()[0].toFixed(2) }, memory: m, process: processTree(), disk: d, policy: p,
-    gate: admissible(running, m, d, p), jobs: { running: running.map(j => ({ id: j.id, kind: j.kind, class: classOf(j.kind), storyId: j.story_id, startedAt: (j as any).started_at, progress: j.progress, priority: (j as any).priority ?? 0 })), queued: queued.slice(0, 50).map(j => ({ id: j.id, kind: j.kind, class: classOf(j.kind), storyId: j.story_id, priority: (j as any).priority ?? 0, createdAt: j.created_at })), queuedCount: queued.length, paused: jobs.list({ status: 'paused', limit: 100 }).length, failed24h: jobs.list({ status: 'failed', limit: 300 }).filter(j => Date.parse((j as any).finished_at || j.created_at) > Date.now() - 864e5).length },
+    gate, jobs: { running: running.map(j => ({ id: j.id, kind: j.kind, class: classOf(j.kind), storyId: j.story_id, startedAt: (j as any).started_at, progress: j.progress, priority: (j as any).priority ?? 0 })), queued: queued.slice(0, 50).map(j => ({ id: j.id, kind: j.kind, class: classOf(j.kind), storyId: j.story_id, priority: (j as any).priority ?? 0, createdAt: j.created_at })), queuedCount: queued.length, paused: jobs.list({ status: 'paused', limit: 100 }).length, failed24h: jobs.list({ status: 'failed', limit: 300 }).filter(j => Date.parse((j as any).finished_at || j.created_at) > Date.now() - 864e5).length },
     eta: eta(running, queued, p), history: history(), samples: samples.slice(-120), gpu: { note: 'Apple GPU utilisation is not exposed to apps without elevated privileges; hardware video encoding (VideoToolbox) availability is shown instead.' },
   };
 }

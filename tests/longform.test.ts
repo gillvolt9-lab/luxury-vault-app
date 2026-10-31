@@ -39,3 +39,11 @@ test('script analysis judges long-form on its own runtime window, not the 60 s S
   assert.ok(short.issues.some((i: string) => /60s limit for Shorts/.test(i)));
   assert.ok(analyzeScript({ ...long, sections: [{ narration: 'Peter Carl Fabergé. Peter Carl Fabergé.' }] }, { bannedPhrases: [], verifiedText: '', repeatMin: 4 }).repetitions.length === 0, 'two uses of a name are not flagged in long-form');
 });
+
+test('a parenthetical year narrows the subject for Shorts but not for a long-form subject family', async () => {
+  const { matchSubject } = await import('../src/server/pipeline');
+  const t = 'Imperial Pelican Easter Egg 1897 Faberge Peabody Essex';
+  assert.equal(matchSubject('Fabergé Imperial Easter Egg (1911)', 'egg', t).subject, 'brand', 'Shorts: the 1911 egg needs the 1911 egg');
+  assert.equal(matchSubject('Fabergé Imperial Easter Egg', 'egg', t).subject, 'exact', 'long-form: any Imperial egg is the subject');
+  assert.equal(matchSubject('Fabergé Imperial Easter Egg', 'egg', 'House of Fabergé Rose Trellis Egg Walters').subject, 'brand', 'a non-Imperial egg stays brand-level');
+});

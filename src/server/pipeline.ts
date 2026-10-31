@@ -376,7 +376,8 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   const seen = new Set<string>();
   const fresh = raw.filter(c => { const k = `${c.section}|${mediaKey(c)}`; if (seen.has(k)) return false; seen.add(k); return true; }).map(c => {
     const sec = sc.sections[c.section];
-    const m = matchSubject(entity, sec.query || sec.heading, c.text);
+    // Long-form covers a subject family (all Imperial eggs), so a year qualifier like "(1911)" must not demand one specific item.
+    const m = matchSubject(isLongform(story) ? searchName : entity, sec.query || sec.heading, c.text);
     let reject: string | null = prevRejected[c.id] || null;
     if (!reject && c.rights === 'blocked') reject = `License not usable on a commercial channel (${c.license})`;
     if (!reject && m.subject === 'none' && !(c.ownerTagged && m.queryCov >= 0.5)) reject = `Does not depict ${entity} (subject match ${Math.round(m.entityCov * 100)}%)`;

@@ -280,14 +280,15 @@ app.post('/api/stories/:id/action', h(async req => {
     }
     case 'unblock': {
       if (st.status !== 'blocked') throw new Error('Story is not blocked');
-      const ns = nextStage(st);
+      // Resume from the stage that blocked (its output may exist but have failed its gate), else the first missing one.
+      const ns = STAGES.includes(st.blockedStage) && st.blockedStage !== 'publish' ? st.blockedStage : nextStage(st);
       const last = jobs.list({ storyId: st.id }).find(j => j.kind === ns);
       if (last?.status === 'failed') jobs.retry(last.id);
       const qcFailed = st.qc?.[0] && !st.qc[0].verdict.startsWith('PASS');
       if (qcFailed) invalidateFrom(st, 'qc');
       const back = !qcFailed && ['approved', 'awaiting_approval'].includes(st.blockedFrom) ? st.blockedFrom : 'in_production';
       docs.put('story', { id: st.id, status: back, blockedReason: null });
-      if (getSettings().runner.state !== 'running' && back === 'in_production' && !(last?.status === 'failed')) jobs.enqueue(st.id, nextStage(docs.get('story', st.id)!) || 'research');
+      if (getSettings().runner.state !== 'running' && back === 'in_production' && !(last?.status === 'failed')) jobs.enqueue(st.id, ns || 'research');
       log('Unblocked — retrying'); break;
     }
     case 'rerun': {

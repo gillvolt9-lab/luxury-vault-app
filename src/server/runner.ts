@@ -8,7 +8,7 @@ import { getSettings, updateSettings } from './settings';
 import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript, isLongform } from './pipeline';
 import { notifyEvent, deliverQueued } from './notify';
 import { applyRetention } from './retention';
-import { admissible, policy as resourcePolicy, memory as resMemory, disk as resDisk } from './resources';
+import { admissible, renderCapReached, policy as resourcePolicy, memory as resMemory, disk as resDisk } from './resources';
 import { approvalIsCurrent, applyRemoteApprovals, dailyDigest } from './review';
 import { youtubeStatus, startUpload, finishUpload, setThumbnail, videos } from './youtube';
 import { statSync } from 'node:fs';
@@ -234,11 +234,8 @@ const has = (r: 'scheduler' | 'worker') => ROLE === 'all' || ROLE === r;
 
 /** Cost guards checked before every claim: global worker pause and the daily render cap. */
 export function claimableKinds(kinds: string[]) {
-  const c = getSettings().cloud;
-  if (c.workersPaused) return [];
-  const today = new Date().toISOString().slice(0, 10);
-  const rendersToday = jobs.list({ limit: 300 }).filter(j => j.kind === 'render' && (j.status === 'done' || j.status === 'running') && (j.started_at || '').startsWith(today)).length;
-  return rendersToday >= c.maxRendersPerDay ? kinds.filter(k => k !== 'render') : kinds;
+  if (getSettings().cloud.workersPaused) return [];
+  return renderCapReached() ? kinds.filter(k => k !== 'render') : kinds;
 }
 const LIGHT = ['discover', 'research', 'script', 'package', 'footage'];
 const HEAVY = ['voice', 'render', 'qc', 'publish'];
