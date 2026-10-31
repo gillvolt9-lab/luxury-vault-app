@@ -31,6 +31,8 @@ export const DEFAULT_SETTINGS = {
     maxShortSec: 60, minSubjectShare: 0.6,
     // A story blocked in production is retried once, then archived and replaced by the next idea in its slot.
     autoReplaceBlocked: true,
+    // Long-form narration length window (seconds, at the long-form voice's measured rate).
+    longformMinSec: 480, longformMaxSec: 660, longformFloorSec: 420,
     retentionDays: 30, retentionAuto: false, // owner turns automatic deletion on after reviewing the plan
   },
   goals: {
@@ -47,7 +49,9 @@ export const DEFAULT_SETTINGS = {
     routing: {} as Record<string, { primary?: string; fallbacks?: string[]; strategy?: 'preferred' | 'cheapest' }>,
     allowPaidFallback: false, freeOnly: true },
   // Kokoro am_adam is the channel voice. macOS `say` is only a labelled, opt-in fallback (QC blocks it by default).
-  voice: { provider: 'kokoro' as 'kokoro' | 'macos_say', kokoroVoice: 'am_adam', kokoroSpeed: 1.0, fallback: 'block' as 'block' | 'macos_say', voice: 'Daniel', rate: 175, targetLufs: -14, requireKokoro: true },
+  voice: { provider: 'kokoro' as 'kokoro' | 'macos_say', kokoroVoice: 'am_adam', kokoroSpeed: 1.0, fallback: 'block' as 'block' | 'macos_say', voice: 'Daniel', rate: 175, targetLufs: -14, requireKokoro: true,
+    // Long-form narration: local Orpheus (mlx-audio, Apache-2.0 weights) — no Kokoro and no silent fallback.
+    longformVoice: 'dan', orpheusModel: 'mlx-community/orpheus-3b-0.1-ft-4bit', longformLufs: -16 },
   captions: { theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 4, maxChars: 26, burnIn: true, safeBottomPct: 22, safeTopPct: 12, safeRightPct: 14, fontSize: 64, font: 'Avenir Next Demi Bold', textColor: '#F5F5F5', highlightColor: '#E9C46A', highlight: true, panelOpacity: 0.45, minSyncPct: 0.85 },
   brand: {
     bannedPhrases: ['in today\'s video', 'smash that like', 'without further ado', 'game-changer', 'you won\'t believe'],

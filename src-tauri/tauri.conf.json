@@ -34,7 +34,8 @@
       "../server-dist/bin/textcards": "bin/textcards",
       "../server-dist/node/node": "node/node",
       "../scripts/textcards.swift": "textcards.swift",
-      "../scripts/kokoro_tts.py": "kokoro_tts.py"
+      "../scripts/kokoro_tts.py": "kokoro_tts.py",
+      "../scripts/orpheus_tts.py": "orpheus_tts.py"
     },
     "macOS": {
       "minimumSystemVersion": "13.0"

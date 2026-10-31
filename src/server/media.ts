@@ -123,6 +123,31 @@ export async function kokoroSynthesize(segments: string[], wavOut: string, voice
   return JSON.parse(readFileSync(meta, 'utf8'));
 }
 
+// ---------------------------------------------------------------- Orpheus (long-form narration, local, Apple Silicon)
+const ORPHEUS_DIR = process.env.LV_ORPHEUS_DIR || path.join(DATA_DIR, 'tts', 'orpheus');
+const ORPHEUS_PY = path.join(ORPHEUS_DIR, 'venv', 'bin', 'python');
+const orpheusScript = () => [process.env.LV_RESOURCES && path.join(process.env.LV_RESOURCES, 'orpheus_tts.py'), path.join(process.cwd(), 'scripts', 'orpheus_tts.py')].find(p => p && existsSync(p)) || null;
+export function orpheusStatus() {
+  const script = orpheusScript();
+  const modelCached = existsSync(path.join(ORPHEUS_DIR, 'hf', 'hub', 'models--mlx-community--orpheus-3b-0.1-ft-4bit'));
+  return { installed: existsSync(ORPHEUS_PY) && !!script, modelCached, dir: ORPHEUS_DIR, script };
+}
+/** Local Orpheus synthesis with the same result contract as Kokoro (sentence-exact, word-proportional timings). */
+export async function orpheusSynthesize(segments: string[], wavOut: string, voice: string, model: string): Promise<KokoroResult> {
+  const st = orpheusStatus();
+  if (!st.installed) throw new Error(`Orpheus narration is not installed (expected ${ORPHEUS_DIR}/venv and scripts/orpheus_tts.py)`);
+  const spec = wavOut.replace(/\.wav$/, '.orpheus-spec.json'), meta = wavOut.replace(/\.wav$/, '.orpheus.json');
+  writeFileSync(spec, JSON.stringify({ segments, voice, model, out_wav: wavOut, out_json: meta, pause: 0.35, sentence_pause: 0.22 }));
+  await new Promise<void>((resolve, reject) => {
+    const p = spawn(ORPHEUS_PY, ['-I', st.script!, spec], { env: { ...process.env, HF_HOME: path.join(ORPHEUS_DIR, 'hf'), HF_HUB_OFFLINE: st.modelCached ? '1' : '0', TOKENIZERS_PARALLELISM: 'false', PYTHONWARNINGS: 'ignore' }, stdio: ['ignore', 'ignore', 'pipe'] });
+    let err = ''; p.stderr.on('data', d => { err = (err + d).slice(-4000); });
+    const t = setTimeout(() => { p.kill('SIGKILL'); reject(new Error('Orpheus timed out after 90 min')); }, 90 * 60_000); // ~2× real time; 15-min script ≈ 30 min
+    p.on('error', e => { clearTimeout(t); reject(e); });
+    p.on('close', code => { clearTimeout(t); code === 0 ? resolve() : reject(new Error(`Orpheus exited ${code}: ${err.split('\n').filter(l => /Error|error:/.test(l)).slice(-2).join(' | ') || err.slice(-300)}`)); });
+  });
+  return JSON.parse(readFileSync(meta, 'utf8'));
+}
+
 export async function narrate(text: string, out: string, voice: string, rate: number, targetLufs: number) {
   const aiff = out.replace(/\.\w+$/, '.aiff');
   const txt = out.replace(/\.\w+$/, '.txt');

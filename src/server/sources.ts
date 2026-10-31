@@ -36,6 +36,18 @@ export async function fetchArticleText(url: string): Promise<string> {
 
 export type WikiPage = { title: string; extract: string; url: string; image?: string; imageFile?: string };
 
+/** Full plain-text article (long-form research needs more than the summary paragraph). Capped to keep prompts bounded. */
+export async function wikipediaFullText(title: string, maxChars = 12000): Promise<string | null> {
+  try {
+    const u = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&format=json&redirects=1&titles=${encodeURIComponent(title)}`;
+    const r = await fetch(u, { headers: { 'User-Agent': 'LuxuryVault/0.8 (research)' }, signal: AbortSignal.timeout(20000) });
+    const d: any = await r.json();
+    const page: any = Object.values(d?.query?.pages || {})[0];
+    const text = String(page?.extract || '').replace(/\n==+ (See also|References|External links|Further reading|Notes)[\s\S]*$/, '').trim();
+    return text ? text.slice(0, maxChars) : null;
+  } catch { return null; }
+}
+
 export async function wikipedia(query: string, limit = 2): Promise<WikiPage[]> {
   const s = await fetch(`https://en.wikipedia.org/w/rest.php/v1/search/page?q=${encodeURIComponent(query)}&limit=${limit}`, { headers: UA, signal: AbortSignal.timeout(10000) }).then(r => r.json()).catch(() => ({ pages: [] }));
   const out: WikiPage[] = [];

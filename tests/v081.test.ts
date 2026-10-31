@@ -239,3 +239,10 @@ test('approved videos get the next free slot and are queued for upload right awa
   assert.ok(m.jobs.list({ storyId: st.id }).some((j: any) => j.kind === 'publish'), 'upload queued now, not 6 h before the slot');
   set.updateSettings({ runner: { state: 'paused' } } as any);
 });
+
+test('stories can be created as long-form; an unknown format is rejected', async () => {
+  const ok = await call('POST', '/api/stories', { title: 'The Fabergé Imperial Eggs', format: 'longform' });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body)); assert.equal(ok.body.format, 'longform');
+  const bad = await call('POST', '/api/stories', { title: 'The Fabergé Imperial Eggs', format: 'movie' });
+  assert.notEqual(bad.status, 200); assert.match(JSON.stringify(bad.body), /format must be/);
+});

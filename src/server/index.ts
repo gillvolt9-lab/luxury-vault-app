@@ -229,9 +229,10 @@ app.get('/api/stories/:id', h(req => {
   return { ...st, jobs: jobs.list({ storyId: st.id }), events: events.list({ storyId: st.id, limit: 80 }), reason: explain(st), nextStage: nextStage(st) };
 }));
 app.post('/api/stories', h(req => {
-  const { title, angle, category, series } = req.body;
+  const { title, angle, category, series, format } = req.body;
   if (!title || String(title).trim().length < 6) throw new Error('Title must be at least 6 characters');
-  const doc = docs.put('story', { status: 'idea', title: String(title).trim(), angle, category: category || 'Lifestyle', series, score: 60, origin: 'manual', scoreFactors: { manual: 1 } });
+  if (format !== undefined && !['short', 'longform'].includes(format)) throw new Error("format must be 'short' or 'longform'");
+  const doc = docs.put('story', { status: 'idea', title: String(title).trim(), angle, category: category || 'Lifestyle', series, score: 60, origin: 'manual', scoreFactors: { manual: 1 }, ...(format === 'longform' ? { format: 'longform' } : {}) });
   events.log('info', 'discover', 'Idea added manually', doc.id);
   return doc;
 }));

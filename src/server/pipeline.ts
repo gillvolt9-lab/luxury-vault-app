@@ -6,12 +6,12 @@ import { createHash } from 'node:crypto';
 import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError } from './db';
 import { getSettings } from './settings';
 import { llmJson, provenance, visionJson, modelFor, Provider } from './llm';
-import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download } from './sources';
+import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download, wikipediaFullText } from './sources';
 import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit';
 import { runTextReviews, applyReviews } from './reviewers';
 import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
 import { tokens, subjectTokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore, silenceCuts } from './text';
-import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter, mixGraph, peakDb } from './media';
+import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter, mixGraph, peakDb, orpheusSynthesize } from './media';
 
 // Package (thumbnail + metadata) runs before QC so the final gate can verify every deliverable.
 export const STAGES = ['research', 'script', 'voice', 'footage', 'render', 'package', 'qc', 'publish'] as const;
@@ -65,10 +65,12 @@ export async function discover(report: Report) {
 }
 
 // ---------------------------------------------------------------- research
+export const isLongform = (story: Doc) => story.format === 'longform';
 export async function research(story: Doc, report: Report) {
+  const long = isLongform(story);
   report(5, 'Locating subject');
   const plan = await llmJson<{ entity: string; queries: string[]; angle: string }>(
-    `Story headline: "${story.title}".\nReturn JSON {"entity": the single most specific luxury subject (brand+model/place), "queries": 2 short web search queries to research it, "angle": one-sentence story angle for a 45-second luxury short}.`, { storyId: story.id, temperature: 0.2, task: 'research' });
+    `Story headline: "${story.title}".\nReturn JSON {"entity": the single most specific luxury subject (brand+model/place), "queries": ${long ? 4 : 2} short web search queries to research it, "angle": one-sentence story angle for a ${long ? '8-10 minute documentary-style YouTube video' : '45-second luxury short'}}.`, { storyId: story.id, temperature: 0.2, task: 'research' });
   const sources: any[] = [];
   if (story.source?.url) {
     report(15, 'Reading original article');
@@ -76,16 +78,16 @@ export async function research(story: Doc, report: Report) {
     sources.push({ id: 's1', type: 'news', title: story.source.title || story.title, url: story.source.url, publisher: story.source.source, text: text || story.title, primary: false });
   }
   report(30, 'Querying Wikipedia');
-  for (const w of await wikipedia(plan.entity || story.title, 2)) sources.push({ id: `s${sources.length + 1}`, type: 'encyclopedia', title: w.title, url: w.url, publisher: 'Wikipedia', text: w.extract, image: w.image, imageFile: w.imageFile, primary: true });
+  for (const w of await wikipedia(plan.entity || story.title, long ? 4 : 2)) sources.push({ id: `s${sources.length + 1}`, type: 'encyclopedia', title: w.title, url: w.url, publisher: 'Wikipedia', text: (long && await wikipediaFullText(w.title)) || w.extract, image: w.image, imageFile: w.imageFile, primary: true });
   report(45, 'Corroborating with news coverage');
-  for (const q of (plan.queries || []).slice(0, 2)) {
+  for (const q of (plan.queries || []).slice(0, long ? 4 : 2)) {
     try { for (const n of await newsSearch(q, 5)) sources.push({ id: `s${sources.length + 1}`, type: 'headline', title: n.title, url: n.url, publisher: n.source, text: n.title, publishedAt: n.publishedAt, primary: false }); } catch { /* feed optional */ }
   }
   if (sources.length < 2) throw new Error('Fewer than two sources found; cannot corroborate');
   report(60, 'Extracting claims');
-  const corpus = sources.map(s => `[${s.id}] (${s.publisher}) ${s.title}\n${s.text.slice(0, 2500)}`).join('\n\n');
+  const corpus = sources.map(s => `[${s.id}] (${s.publisher}) ${s.title}\n${s.text.slice(0, long ? 12000 : 2500)}`).join('\n\n');
   const ex = await llmJson<{ claims: { text: string; sources: string[]; contradicts?: string }[]; summary: string }>(
-    `Extract 6-10 specific, checkable factual claims useful for a short video about "${plan.entity}". Use ONLY the sources below. For each claim list the source ids that state it. If sources disagree, set "contradicts" to a short note.\nReturn JSON {"claims":[{"text":"...","sources":["s1"],"contradicts":""}],"summary":"2 sentences"}.\n\nSOURCES:\n${corpus}`, { storyId: story.id, temperature: 0.1, task: 'research' });
+    `Extract ${long ? '20-30' : '6-10'} specific, checkable factual claims useful for a ${long ? 'documentary-style long-form video (cover origins, key people, turning points, numbers, legacy)' : 'short video'} about "${plan.entity}". Use ONLY the sources below. For each claim list the source ids that state it. If sources disagree, set "contradicts" to a short note.\nReturn JSON {"claims":[{"text":"...","sources":["s1"],"contradicts":""}],"summary":"2 sentences"}.\n\nSOURCES:\n${corpus}`, { storyId: story.id, temperature: 0.1, task: 'research' });
   report(85, 'Scoring evidence');
   const claims = (ex.claims || []).map((c, i) => {
     const supporting = sources.filter(s => coverage(c.text, `${s.title} ${s.text}`) >= 0.6);
@@ -119,10 +121,23 @@ export const verifiedClaims = (s: Doc) => (s.research?.claims || []).filter((c: 
 /** Measured speaking rate of the configured voice (median of past narrations), so estimates match real audio. */
 export function measuredWpm(voiceName = 'am_adam') {
   const w = docs.list('story').map(s => s.narrations?.[0]).filter((n: any) => n?.voice === voiceName && n.wpm > 60 && n.wpm < 260).map((n: any) => n.wpm).sort((a: number, b: number) => a - b);
-  return w.length >= 3 ? w[Math.floor(w.length / 2)] : 140;
+  return w.length >= 3 ? w[Math.floor(w.length / 2)] : voiceName === 'dan' ? 131 : 140; // dan: measured on the 2026-10-31 benchmark
 }
 /** Estimated narration seconds: words at the measured rate plus the pause Kokoro inserts between segments. */
 export const estimateNarrationSec = (sc: any, wpm = measuredWpm()) => +((narrationText(sc).split(/\s+/).filter(Boolean).length / wpm) * 60 + 0.18 * ((sc.sections?.length || 0) + 1)).toFixed(1);
+
+/** Long-form (8-10 min) documentary script: same JSON shape as a Short, more sections, built for retention. */
+export function longformScriptPrompt(story: Doc, facts: string[], s: any, prev: any) {
+  const minW = Math.round(((s.runner.longformMinSec ?? 480) / 60) * 131), maxW = Math.round(((s.runner.longformMaxSec ?? 660) / 60) * 131 * 0.95);
+  return `Write an 8-10 minute documentary-style YouTube video script for the channel "${s.brand.channelName}" (luxury: cars, watches, fashion, homes, travel).
+Subject: ${story.research?.entity || story.title}. Angle: ${story.angle || story.research?.angle}.
+Use ONLY these verified facts. Do not invent numbers, dates, quotes or people. Where the facts run out, add context and interpretation, clearly as such — never padding or repetition:
+- ${facts.join('\n- ')}
+Structure for retention: open with a hook that states why this matters within 15 seconds (no channel intro, no "in this video"); pose a central question; move through 8-12 sections that each advance the story (origin, turning points, the people, the numbers that matter, what makes it unique, controversy or cost if supported by the facts, legacy); place a reveal or answer late; end with a satisfying conclusion and one closing line.
+Voice: sophisticated, cinematic, precise, conversational for listening; short sentences; no hype words. Never use: ${s.brand.bannedPhrases.join('; ')}.
+Length: ${minW}-${maxW} words of narration in total (it will be read at about 131 words per minute).
+Return JSON {"title":"<=70 chars, accurate, no clickbait","thumbText":"<=4 words","hook":"2-3 sentences","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"4-9 sentences","visual":"what should be on screen","query":"specific footage search for this section"}],"ending":"2-3 sentences"}.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`;
+}
 
 export async function script(story: Doc, report: Report) {
   const s = getSettings();
@@ -130,7 +145,8 @@ export async function script(story: Doc, report: Report) {
   if (!facts.length) throw new Error('No verified claims to write from — review research first');
   const prev = currentScript(story);
   report(15, 'Drafting script');
-  const out = await llmJson<any>(
+  const long = isLongform(story), lv: any = s.voice;
+  const out = await llmJson<any>(long ? longformScriptPrompt(story, facts, s, prev) : 
     `Write a ${s.runner.format === 'landscape' ? '60-90 second' : '35-50 second YouTube Short'} luxury video script for the channel "${s.brand.channelName}".
 Subject: ${story.research?.entity || story.title}. Angle: ${story.angle || story.research?.angle}.
 Use ONLY these verified facts (do not invent numbers):\n- ${facts.join('\n- ')}
@@ -150,7 +166,7 @@ Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${
   }
   // Duration gate: fit the Short before any voice/footage/render work. Shorten by meaning (max 2 passes), never by
   // speeding the voice up; if it still doesn't fit, stop here with the numbers.
-  const maxSec = s.runner.maxShortSec ?? 60, wpm = measuredWpm();
+  const maxSec = long ? (s.runner as any).longformMaxSec ?? 660 : s.runner.maxShortSec ?? 60, wpm = long ? measuredWpm(lv.longformVoice || 'dan') : measuredWpm();
   let est = estimateNarrationSec(out, wpm);
   for (let attempt = 1; attempt <= 2 && est > maxSec; attempt++) {
     const target = Math.floor(((maxSec - 0.18 * (out.sections.length + 1)) / 60) * wpm * 0.95);
@@ -163,6 +179,17 @@ Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${
     events.log('info', 'script', `Shortening pass ${attempt}: ~${est}s at the measured ${wpm} wpm (limit ${maxSec}s)`, story.id);
   }
   analysis = { ...analysis, runtimeSec: Math.round(est) };
+  if (long) {
+    // Too short: one pass to add depth from verified facts; never padding. Below the floor the story is not long-form material.
+    const minSec = (s.runner as any).longformMinSec ?? 480, floor = (s.runner as any).longformFloorSec ?? 420;
+    if (est < minSec) {
+      report(88, `Adding depth (~${est}s < ${minSec}s)`);
+      const deeper = await llmJson<any>(`This documentary script is ${Math.round(est / 60)} minutes; it should be ${Math.round(minSec / 60)}-${Math.round(maxSec / 60)} minutes. Expand it using ONLY these verified facts and genuine context — add explanation, consequences and comparisons that are supported; do not repeat points, do not pad, do not invent facts. Keep the same JSON structure.\nFACTS:\n- ${facts.join('\n- ')}\nSCRIPT:\n${JSON.stringify({ title: out.title, thumbText: out.thumbText, hook: out.hook, hooks: out.hooks, sections: out.sections, ending: out.ending })}`, { task: 'script', storyId: story.id });
+      if (deeper?.hook && Array.isArray(deeper.sections) && deeper.sections.length) { Object.assign(out, deeper); analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') }); est = estimateNarrationSec(out, wpm); analysis = { ...analysis, runtimeSec: Math.round(est) }; }
+      events.log('info', 'script', `Long-form depth pass: ~${est}s at ${wpm} wpm`, story.id);
+    }
+    if (est < floor) throw new JobError(`Not enough verified material for a long-form video: ~${Math.round(est / 60)} min after a depth pass (minimum ${Math.round(floor / 60)} min) — research a broader subject or produce it as a Short`, 'quality');
+  }
   if (est > maxSec) throw new JobError(`Script too long: ~${est}s at the voice's measured ${wpm} wpm exceeds the ${maxSec}s limit after 2 shortening passes — edit the script or choose a narrower angle`, 'quality');
   const version = (story.scripts?.length || 0) + 1;
   docs.put('story', { id: story.id, scripts: [...(story.scripts || []), { version, at: new Date().toISOString(), author: 'ai', generatedBy: provenance(story.id, 'script'), ...out, analysis }], scriptVersion: version });
@@ -194,7 +221,7 @@ export async function voice(story: Doc, report: Report) {
   const dir = storyDir(story.id);
   const file = path.join(dir, `narration-v${version}.m4a`);
   const wav = path.join(dir, `narration-v${version}.wav`);
-  let provider: 'kokoro' | 'macos_say' = s.voice.provider;
+  let provider: 'kokoro' | 'macos_say' | 'orpheus' = isLongform(story) ? 'orpheus' : s.voice.provider;
   let kk: Awaited<ReturnType<typeof kokoroSynthesize>> | null = null;
   let speed = s.voice.kokoroSpeed;
   let pacing: any = null;
@@ -209,6 +236,16 @@ export async function voice(story: Doc, report: Report) {
     pacing = { removedSeconds: cuts.saved, pausesShortened: cuts.removed.length, rawDuration: raw.duration };
     return { ...raw, master: paced, duration: +(raw.duration - cuts.saved).toFixed(3), words: raw.words.map(w => ({ ...w, start: cuts.remap(w.start), end: cuts.remap(w.end) })), segments: raw.segments.map(g => ({ ...g, start: cuts.remap(g.start), end: cuts.remap(g.end) })) };
   };
+  if (provider === 'orpheus') {
+    // Long-form: local Orpheus only. If it is unavailable the job fails with the reason — never another voice.
+    const lv: any = s.voice, vName = lv.longformVoice || 'dan';
+    report(10, `Orpheus ${vName} — synthesizing ${segments.length} sections locally (about 2× real time)`);
+    try {
+      const raw = await orpheusSynthesize(segments.map(t => applyPronunciations(t, s.pronunciations)), wav, vName, lv.orpheusModel || 'mlx-community/orpheus-3b-0.1-ft-4bit');
+      kk = { ...raw, master: wav } as any;
+      await normalizeAudio(wav, file, lv.longformLufs ?? -16);
+    } catch (e: any) { throw new JobError(`Orpheus narration failed: ${e.message} — long-form never falls back to another voice`, /not installed/.test(e.message) ? 'permanent' : 'transient'); }
+  }
   if (provider === 'kokoro') {
     try {
       report(15, `Kokoro ${s.voice.kokoroVoice} — synthesizing ${segments.length} segments`);
@@ -242,7 +279,7 @@ export async function voice(story: Doc, report: Report) {
     const al = alignWords(text, kk.words, p.duration);
     const entity = (story.research?.entity || '').split(/\s+/).filter((w: string) => w.length > 2);
     cues = cuesFromWords(al.words, { maxWords: s.captions.wordsPerCaption, maxChars: s.captions.maxChars, emphasis: s.captions.highlight ? entity : [] });
-    alignment = { method: 'kokoro word timestamps', matchedPct: +al.matchedPct.toFixed(3), timedWords: kk.timed_words };
+    alignment = { method: provider === 'orpheus' ? 'orpheus sentence-exact timing (words proportional within each sentence)' : 'kokoro word timestamps', matchedPct: +al.matchedPct.toFixed(3), timedWords: kk.timed_words };
     writeFileSync(path.join(dir, `narration-v${version}.words.json`), JSON.stringify(al.words));
   } else {
     cues = buildCaptions(text, p.duration, s.captions.wordsPerCaption).map(c => ({ ...c, words: c.text.split(' ').length, highlight: null }));
@@ -251,7 +288,7 @@ export async function voice(story: Doc, report: Report) {
   const srt = path.join(dir, `captions-v${version}.srt`), vtt = path.join(dir, `captions-v${version}.vtt`);
   writeFileSync(srt, toSrt(cues)); writeFileSync(vtt, toVtt(cues));
   const wpm = Math.round(text.split(/\s+/).length / (p.duration / 60));
-  const tts = kk ? { provider: 'kokoro', voice: kk.voice, model: kk.model, engineVersion: kk.kokoro_version, speed, sampleRate: kk.sample_rate, rawFile: mediaUrl(wav), synthSeconds: kk.elapsed_s } : { provider: 'macos_say', voice: s.voice.voice, rate: s.voice.rate };
+  const tts = kk ? { provider: provider === 'orpheus' ? 'orpheus' : 'kokoro', voice: kk.voice, model: kk.model, engineVersion: kk.kokoro_version, speed, sampleRate: kk.sample_rate, rawFile: mediaUrl(wav), synthSeconds: kk.elapsed_s } : { provider: 'macos_say', voice: s.voice.voice, rate: s.voice.rate };
   docs.put('story', { id: story.id, narrations: [{ version, scriptVersion: sc.version, at: new Date().toISOString(), tts, voice: tts.voice, provider: tts.provider, file: mediaUrl(file), srt: mediaUrl(srt), vtt: mediaUrl(vtt), duration: +p.duration.toFixed(2), loudness: lufs, wpm, cues, alignment, segments: kk?.segments || null, pacing }] });
   events.log(kk ? 'success' : 'warn', 'voice', `Narration v${version} (${tts.provider} ${tts.voice}): ${p.duration.toFixed(1)}s at ${lufs.integratedLufs} LUFS, ${wpm} wpm, captions ${alignment.method}${kk ? ` ${Math.round(alignment.matchedPct * 100)}% matched` : ''}`, story.id);
 }
@@ -288,7 +325,7 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   const sc = currentScript(story);
   if (!sc) throw new Error('No script');
   const entity = story.research?.entity || story.title;
-  const orientation = s.runner.format === 'landscape' ? 'landscape' : 'portrait';
+  const orientation = isLongform(story) || s.runner.format === 'landscape' ? 'landscape' : 'portrait';
   const minEdge = 900;
   const library = docs.list('asset').filter(a => a.type !== 'audio' && a.source !== 'render');
   const prevRejected: Record<string, string> = Object.fromEntries((story.footage?.candidates || []).filter((c: any) => c.rejected && c.rejectedBy === 'user').map((c: any) => [c.id, c.rejectReason]));
@@ -501,7 +538,7 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
   const s = getSettings();
   const sc = currentScript(story), nar = story.narrations?.[0], fx = story.footage;
   if (!sc || !nar || !fx) throw new Error('Render needs script, narration and footage');
-  const prof = profileFor(s.runner.format);
+  const prof = profileFor(isLongform(story) ? 'landscape' : s.runner.format);
   const { w: W, h: H } = prof;
   const dir = storyDir(story.id);
   const version = (story.rendersHistory?.length || 0) + (story.renders?.length || 0) + 1;
@@ -680,7 +717,8 @@ export async function qc(story: Doc, report: Report) {
   add('Technical', 'Decoding integrity', dec ? 'fail' : 'pass', dec ? `Decoder errors: ${dec.split('\n').slice(0, 3).join(' | ')}` : 'Full decode completed with no errors', dec ? dec.split('\n').slice(0, 20) : undefined, 15);
   add('Technical', 'Encoding', p.video?.codec === 'h264' && p.audio?.codec === 'aac' && p.video.width === r.width && p.video.height === r.height ? 'pass' : 'fail', `${p.video?.codec}/${p.audio?.codec} ${p.video?.width}×${p.video?.height} @ ${p.video?.fps} (expected h264/aac ${r.width}×${r.height})`);
   add('Technical', 'Output integrity', p.video && p.audio ? 'pass' : 'fail', `${p.video?.width}×${p.video?.height} ${p.video?.codec}, ${p.audio?.codec}, ${p.duration.toFixed(1)}s`, p, 15);
-  add('Technical', 'Duration', p.duration <= 60 || r.profile === 'landscape' ? 'pass' : 'fail', `${p.duration.toFixed(1)}s${r.profile === 'shorts' ? ' (Shorts limit 60s)' : ''}`);
+  if (isLongform(story)) { const lo = (s.runner as any).longformFloorSec ?? 420, hi = 17 * 60; add('Technical', 'Duration', p.duration >= lo && p.duration <= hi ? 'pass' : 'fail', `${(p.duration / 60).toFixed(1)} min (long-form window ${Math.round(lo / 60)}-${hi / 60} min)`); }
+  else add('Technical', 'Duration', p.duration <= 60 || r.profile === 'landscape' ? 'pass' : 'fail', `${p.duration.toFixed(1)}s${r.profile === 'shorts' ? ' (Shorts limit 60s)' : ''}`);
   // The container length follows the audio; the picture must cover the whole narration too (no truncated video track).
   const vDur = p.videoDuration ?? p.duration, aDur = p.audioDuration ?? p.duration;
   add('Technical', 'Video covers narration', aDur - vDur > 0.25 ? 'fail' : 'pass', aDur - vDur > 0.25 ? `Video track ends at ${vDur.toFixed(2)}s but audio runs to ${aDur.toFixed(2)}s — the last ${(aDur - vDur).toFixed(1)}s have no picture` : `Video ${vDur.toFixed(2)}s, audio ${aDur.toFixed(2)}s`, { vDur, aDur }, 15);
@@ -761,7 +799,10 @@ export async function qc(story: Doc, report: Report) {
   // ---- Mandatory production deliverables (each failure blocks publication) ----
   const tts = nar?.tts || { provider: nar?.provider || 'unknown', voice: nar?.voice };
   const wantVoice = s.voice.kokoroVoice;
-  add('Voice', 'Kokoro voice used', tts.provider === 'kokoro' && tts.voice === wantVoice ? 'pass' : s.voice.requireKokoro ? 'fail' : 'warn', tts.provider === 'kokoro' ? `Kokoro ${tts.voice} (${tts.model}, v${tts.engineVersion}, ${tts.speed}×)` : `Narration came from ${tts.provider} (${tts.voice}), not Kokoro ${wantVoice}`, tts, 15);
+  if (isLongform(story)) {
+    const lvName = (s.voice as any).longformVoice || 'dan';
+    add('Voice', 'Long-form narrator', tts.provider === 'orpheus' && tts.voice === lvName ? 'pass' : 'fail', tts.provider === 'orpheus' ? `Orpheus ${tts.voice} (${tts.model})` : `Narration came from ${tts.provider} (${tts.voice}); long-form requires Orpheus ${lvName}`, tts, 15);
+  } else add('Voice', 'Kokoro voice used', tts.provider === 'kokoro' && tts.voice === wantVoice ? 'pass' : s.voice.requireKokoro ? 'fail' : 'warn', tts.provider === 'kokoro' ? `Kokoro ${tts.voice} (${tts.model}, v${tts.engineVersion}, ${tts.speed}×)` : `Narration came from ${tts.provider} (${tts.voice}), not Kokoro ${wantVoice}`, tts, 15);
   const al = nar?.alignment || {};
   add('Captions', 'Caption sync method', al.method?.startsWith('kokoro') && al.matchedPct >= s.captions.minSyncPct ? 'pass' : al.uncertain ? 'warn' : 'fail', `${al.method || 'unknown'}${al.matchedPct != null ? ` — ${Math.round(al.matchedPct * 100)}% of script words matched to spoken word timestamps` : ''}`, al, 12);
   const silences = d.silence.filter(x => (x.end ?? p.duration) - x.start >= 1.2);
@@ -801,7 +842,7 @@ export async function qc(story: Doc, report: Report) {
   const uncredited = needCredit.filter((c: any) => !(pk?.description || '').includes(c.title) && !(c.pageUrl && (pk?.description || '').includes(c.pageUrl)));
   add('Rights', 'Attribution credited', uncredited.length ? 'fail' : 'pass', uncredited.length ? `${uncredited.length} attribution-licensed asset(s) not credited: ${uncredited.slice(0, 3).map((c: any) => c.title).join('; ')}` : `${needCredit.length} attribution-licensed asset(s), all credited`, uncredited.slice(0, 5), 10);
   const files = { render: r.file, narration: nar?.file, narrationRaw: nar?.tts?.rawFile, srt: nar?.srt, vtt: nar?.vtt, thumbnail: pk?.thumbnail };
-  const missingFiles = Object.entries(files).filter(([k, f]) => (k !== 'narrationRaw' || tts.provider === 'kokoro') && (!f || !existsSync(abs(f as string)))).map(([k]) => k);
+  const missingFiles = Object.entries(files).filter(([k, f]) => (k !== 'narrationRaw' || tts.provider === 'kokoro' || tts.provider === 'orpheus') && (!f || !existsSync(abs(f as string)))).map(([k]) => k);
   add('Assets', 'Production files persisted', missingFiles.length ? 'fail' : 'pass', missingFiles.length ? `Missing on disk: ${missingFiles.join(', ')}` : 'Video, narration (raw + mastered), SRT, VTT and thumbnail are on disk', files, 8);
   const maxScore = checks.reduce((acc, c) => acc + c.weight, 0) || 1;
   const score = Math.round(100 * checks.reduce((acc, c) => acc + (c.status === 'pass' ? c.weight : c.status === 'warn' ? c.weight * 0.5 : 0), 0) / maxScore);
