@@ -128,8 +128,9 @@ test('process roles: a separate worker process runs queued jobs; the kill switch
   await fetch(`${web.base}/api/settings`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cloud: { workersPaused: true }, notifications: { native: false } }) });
   const worker = await startServer({ ...env, LV_ROLE: 'worker', LV_WORKER_ID: 'cloud-worker-test', LV_NO_LOOPS: '' });
   const st = await (await fetch(`${web.base}/api/stories`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Role test' }) })).json();
-  // QC on a story with no render fails fast and deterministically — enough to prove which process ran it.
-  const job = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'enqueue.cjs'), st.id, 'qc'], { env: { ...process.env, LV_DATA_DIR: data, LV_NO_KEYCHAIN: '1' } }).toString());
+  // Packaging a story with no render fails fast and deterministically — enough to prove which process ran it.
+  // (A light job: heavy kinds like QC are rightly held while this Mac reports memory pressure.)
+  const job = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, 'enqueue.cjs'), st.id, 'package'], { env: { ...process.env, LV_DATA_DIR: data, LV_NO_KEYCHAIN: '1' } }).toString());
   await new Promise(r => setTimeout(r, 5000));
   let jj = (await (await fetch(`${web.base}/api/jobs`)).json()).find((x: any) => x.id === job.id);
   assert.equal(jj.status, 'queued', 'paused workers do not claim');

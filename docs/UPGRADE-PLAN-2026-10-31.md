@@ -1,0 +1,38 @@
+# Luxury Vault — next-generation upgrade: audit and plan (2026-10-31)
+
+Source of truth for this upgrade. Status words follow `FEATURE_REGISTER.md` (Verified / Tested / Integrated / Partial / Planned).
+App source: `~/luxury-vault-app` (branch `phase1-native-ui`). The `EVERYTHING LUXURY VAULT` folder holds deployment files, docs and backups only.
+
+## 1. Audit — what exists today (v0.8.17)
+
+| Area | State | Evidence / notes |
+|---|---|---|
+| Job system | Verified | SQLite jobs table, atomic claim, leases + heartbeats, restart recovery (`requeueWorker`, `reapStale`), priorities, pause/resume, retry classes (transient / quality / permanent) |
+| Resource Manager | Verified | Per-class limits, memory budget + macOS pressure gate, disk floor, history-based ETAs; daily render cap now shown as a hold (0.8.15) |
+| AI routing | Verified | 12 providers incl. NVIDIA NIM, Groq, Ollama; per-task primary + fallback chain; free-only guard; cooldown after 429 / 3 failures; every call logged with route decisions, latency, cost |
+| AI response cache | **Missing** | Identical prompts are re-sent on reruns; prompt hashes are not logged, so the duplicate rate is unmeasured |
+| Agents | Partial | Stage functions act as roles (research, script, package, QC); up to 3 text reviewers; no shared production brief or decision log across stages |
+| Shorts pipeline | Verified | discover → research → script → Kokoro narration → footage gate → render → vision QC → package → approval → publish |
+| Long-form pipeline | Integrated | Orpheus (Dan) narration only, 8–10 min targets, own slots (off by default), never auto-approved. Proof video blocked twice on render — fixed in 0.8.17 (one caption track instead of ~300 FFmpeg inputs); render pending |
+| Editor | Partial | Scene order, trims, overlays, music, SFX intensity, ducking, section preview renders; no clip-level replace UI on a timeline |
+| Self-monitoring | Partial | Alerts: worker offline, low disk, bucket size. **Not watched:** stuck/stalled queues, failed-job clusters, provider outages, expired YouTube auth, missing media files, publishing errors |
+| Cloud | Partial | Handoff to GitHub Actions batch runs, hybrid worker, B2/R2 object storage code; nothing deployed; Backblaze configured, backups off |
+| UI identity | — | Black + **gold** (tokens in `globals.css`). The brief says black/white/purple; the existing identity is preserved until the owner confirms a change |
+| Narration | — | Brief says "do not introduce Kokoro": Kokoro is already the Shorts narrator and is kept; nothing new is added on it |
+
+## 2. Prioritized plan (dependency order, biggest real-world benefit first)
+
+1. **Production reliability fixes** — Done (0.8.15–0.8.17): unblock resumes the blocked stage; render-cap holds visible; long-form subject matching; caption track for long renders; long-form slots and format-aware runner.
+2. **Self-monitoring & diagnostics** — In progress (this session). One `diagnostics()` service: stuck queues with the real reason, jobs running far past their history, failure clusters, provider cooldowns/auth errors, YouTube re-auth, missing media for active stories, publishing errors. Each finding carries an actionable fix; alerts once per incident; nothing destructive is automated. API + Diagnostics page.
+3. **AI call measurement → cache** — log a prompt hash per call; after a week of data, cache only where the measured duplicate rate justifies it (never for explicit "regenerate").
+4. **Health-aware routing** — order eligible providers by recent success and latency (data already logged).
+5. **Production brief & decision log** — one structured brief per story (concept, tone, edit style, sources) read by every stage; record decisions with reasons. Foundation for the specialized agents (Creative Director, Visual Director, Editor, QA, Supervisor).
+6. **Style-aware editing** — per-video edit style chosen from the brief (pacing, transitions, motion, music); timeline with clip replace + scene regeneration in the Editor.
+7. **UI pass** — command center (what the AI is doing / needs attention / failing), long-form studio view, approval center consolidation.
+8. **Cloud readiness** — persistent worker evaluation and cost comparison; deploy only with authorization.
+
+## 3. Rules in force
+No publishing-mode/visibility/approval changes without the owner. No deletion of data or renders. No new paid services without cost + alternatives. Every feature ships with tests; results are measured, not claimed.
+
+## 4. Progress log
+- 2026-10-31 — items 1 done (commits f350f0e, 0f8c747, 199f881); item 2 started.

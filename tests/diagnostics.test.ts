@@ -1,0 +1,52 @@
+// Self-diagnosis: stalled queues with their real cause, failure clusters, expired/missing artifacts — read-only findings.
+import { DATA } from './env';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+void DATA;
+import { docs, jobs } from '../src/server/db';
+import { updateSettings, getSettings } from '../src/server/settings';
+import { diagnostics, errorKey } from '../src/server/diagnostics';
+
+const failJob = (storyId: string, kind: string, error: string) => {
+  jobs.enqueue(storyId, kind, { priority: 10, maxAttempts: 1 });
+  const j = jobs.claim('test-worker', [kind], 'local')!;
+  assert.equal(j.story_id, storyId);
+  jobs.fail(j.id, error, 'permanent', 'test-worker');
+};
+
+test('errorKey groups the same failure across stories and numbers', () => {
+  assert.equal(errorKey('ffmpeg exited 221: [libx264 @ 0x7c2b] kb/s:100.80 | Conversion failed!'), errorKey('ffmpeg exited 221: [libx264 @ 0x78a1] kb/s:1716.36 | Conversion failed!'));
+  assert.notEqual(errorKey('ffmpeg exited 1: Invalid data'), errorKey('Orpheus narration failed'));
+});
+
+test('a queue held by the daily render cap is reported with the cause and the fix', () => {
+  const prev = getSettings().cloud.maxRendersPerDay;
+  updateSettings({ cloud: { maxRendersPerDay: 0 } } as any);
+  const st = docs.put('story', { status: 'in_production', title: 'Diag stall' });
+  jobs.enqueue(st.id, 'render');
+  assert.ok(!diagnostics().findings.some(f => f.id === 'stall_render'), 'a fresh job is not a stall');
+  const later = diagnostics(Date.now() + 30 * 60_000).findings.find(f => f.id === 'stall_render');
+  assert.ok(later, 'held for 30 min → reported');
+  assert.match(later!.detail, /daily render cap/); assert.match(later!.fix, /render cap/);
+  for (const j of jobs.list({ storyId: st.id })) jobs.cancel(j.id);
+  updateSettings({ cloud: { maxRendersPerDay: prev } } as any);
+});
+
+test('the same error failing three times in 24 h is a critical cluster; twice is not', () => {
+  const ids = [1, 2, 3].map(i => docs.put('story', { status: 'blocked', title: `Diag cluster ${i}` }).id);
+  failJob(ids[0], 'package', 'Thumbnail text 12 overflowed at 0x1f'); failJob(ids[1], 'package', 'Thumbnail text 40 overflowed at 0x9a');
+  assert.ok(!diagnostics().findings.some(f => f.id.startsWith('cluster_package')));
+  failJob(ids[2], 'package', 'Thumbnail text 7 overflowed at 0x22');
+  const c = diagnostics().findings.find(f => f.id.startsWith('cluster_package'));
+  assert.equal(c?.severity, 'critical'); assert.match(c!.title, /3×/);
+});
+
+test('a story awaiting approval whose render file is gone is critical; publish blocks are surfaced', () => {
+  const gone = docs.put('story', { status: 'awaiting_approval', title: 'Diag missing render', renders: [{ version: 1, file: 'stories/nope/render-v1.mp4' }] });
+  const pub = docs.put('story', { status: 'blocked', blockedStage: 'publish', blockedReason: 'YouTube quota exceeded', title: 'Diag publish' });
+  const f = diagnostics().findings;
+  assert.equal(f.find(x => x.id === `media_${gone.id}`)?.severity, 'critical');
+  assert.match(f.find(x => x.id === `publish_${pub.id}`)!.detail, /quota/);
+  assert.equal(diagnostics().ok, false);
+  assert.equal(docs.get('story', gone.id)!.status, 'awaiting_approval', 'diagnosis never changes state');
+});

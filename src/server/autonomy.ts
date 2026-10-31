@@ -68,6 +68,12 @@ export async function healthWatch() {
     else if (!down) clear(`worker_${w.id}`);
   }
   try { const st = statfsSync(DATA_DIR), free = (st.bavail * st.bsize) / 1e9; if (free < 5) once('disk', 'Low disk space', `${free.toFixed(1)} GB free on the media disk — enable retention or free space`); else clear('disk'); } catch { /* not supported */ }
+  // Critical diagnostics (stalled queues, failure clusters, expired auth, missing media, publish blocks): alert once, clear when resolved.
+  const { diagnostics } = await import('./diagnostics');
+  const active = diagnostics().findings.filter(f => f.severity === 'critical');
+  for (const f of active) once(`diag_${f.id}`, f.title, `${f.detail} — ${f.fix}`);
+  for (const id of kv.get('diag_active', [] as string[])) if (!active.some(f => f.id === id)) clear(`diag_${id}`);
+  kv.set('diag_active', active.map(f => f.id));
   const cfg = storageConfig();
   if (cfg) {
     try {

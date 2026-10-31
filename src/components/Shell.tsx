@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard, Bot, Compass, ShieldCheck, PenLine, ScanSearch, Library, Clapperboard, AudioLines,
-  Layers, BadgeCheck, ImageIcon, CalendarDays, PlaySquare, LineChart, Server, Gauge, Settings, Search, HelpCircle, Command,
+  Layers, BadgeCheck, ImageIcon, CalendarDays, PlaySquare, LineChart, Server, Gauge, Stethoscope, Settings, Search, HelpCircle, Command,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { api, useApi, fmt } from '@/lib/api';
@@ -27,6 +27,7 @@ export const NAV = [
   { name: 'Published Videos', href: '/published', icon: PlaySquare },
   { name: 'Analytics & Growth', href: '/analytics', icon: LineChart },
   { name: 'Resource Manager', href: '/resources', icon: Gauge },
+  { name: 'Diagnostics', href: '/diagnostics', icon: Stethoscope },
   { name: 'Cloud & Local Workers', href: '/workers', icon: Server },
 ];
 
