@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.8.16"
+version = "0.8.17"
 description = "Luxury Vault desktop studio"
 authors = ["Luxury Vault"]
 license = ""

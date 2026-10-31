@@ -78,3 +78,14 @@ test('the runner never puts a long-form story into a Shorts slot, nor a Short in
   for (const id of [lfIdea.id, lfApproved.id]) docs.put('story', { id, status: 'archived', slot: null });
   updateSettings({ runner: { state: prev.state, longformSlots: [], prepHours: prev.prepHours, maxActive: prev.maxActive } } as any);
 });
+
+test('captions enter the render as one timed track (long-form has ~300 cues), with exact gaps and no overlap', async () => {
+  const { captionTrack } = await import('../src/server/pipeline');
+  const { readFileSync, mkdtempSync } = await import('node:fs');
+  const dir = mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'cap-'));
+  const list = await captionTrack(["/a/c0.png", "/a/it's.png", '/a/c2.png'], [{ start: 0.5, end: 1 }, { start: 1, end: 2 }, { start: 1.8, end: 3 }], dir, 64, 36);
+  const body = readFileSync(list, 'utf8').trim().split('\n');
+  assert.deepEqual(body.filter(l => l.startsWith('duration')), ['duration 0.500', 'duration 0.500', 'duration 1.000', 'duration 1.000', 'duration 1']);
+  assert.ok(body.includes("file '/a/it'\\''s.png'"), 'quotes in paths are escaped');
+  assert.match(body.at(-1)!, /blank-64x36\.png'$/, 'ends on the transparent frame');
+});

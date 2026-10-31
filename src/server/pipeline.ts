@@ -35,6 +35,25 @@ export function invalidateFrom(story: Doc, stage: Stage): Doc {
   return docs.put('story', patch);
 }
 
+/** FFconcat list that shows cards[k] from cues[k].start to .end and a transparent frame in between. */
+export async function captionTrack(cards: string[], cues: { start: number; end: number }[], dir: string, W: number, H: number) {
+  const blank = path.join(dir, `blank-${W}x${H}.png`);
+  if (!existsSync(blank)) await run('ffmpeg', ['-hide_banner', '-v', 'error', '-y', '-f', 'lavfi', '-i', `color=c=black@0.0:s=${W}x${H},format=rgba`, '-frames:v', '1', blank]);
+  const q = (f: string) => `file '${f.replace(/'/g, "'\\''")}'`;
+  const lines = ['ffconcat version 1.0'];
+  let t = 0;
+  cues.forEach((c, k) => {
+    if (c.start > t + 0.001) lines.push(q(blank), `duration ${(c.start - t).toFixed(3)}`);
+    const from = Math.max(c.start, t);
+    if (c.end > from) lines.push(q(cards[k]), `duration ${(c.end - from).toFixed(3)}`);
+    t = Math.max(t, c.end);
+  });
+  lines.push(q(blank), 'duration 1', q(blank)); // the last entry's duration is only honoured when another file follows
+  const list = path.join(dir, 'captions.ffconcat');
+  writeFileSync(list, lines.join('\n') + '\n');
+  return list;
+}
+
 const storyDir = (id: string) => { const d = path.join(MEDIA_DIR, 'stories', id); mkdirSync(d, { recursive: true }); return d; };
 export const mediaUrl = (abs: string) => '/media/' + path.relative(MEDIA_DIR, abs).split(path.sep).map(encodeURIComponent).join('/');
 const abs = (rel: string) => path.join(MEDIA_DIR, decodeURIComponent(rel.replace(/^\/media\//, '')));
@@ -628,11 +647,11 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
       ...userOverlays.map((o: any, k: number) => ({ text: o.text, out: path.join(cdir, `o${k}.png`), w: W, h: H, size: Math.round(84 * big), color: '#F5F5F5', y: o.y ?? 0.2, shade: true, font: 'Didot Bold', maxWidth, start: o.start, end: o.end })),
     ].filter(o => o.end - o.start > 0.4);
     captionBoxes = (await renderTextCards([...cards, ...anim.map(({ start, end, ...c }) => c)], path.join(cdir, 'spec.json'))).slice(0, cards.length);
-    cards.forEach((c: any, k: number) => {
-      inputs.push('-i', c.out);
-      filters.push(`[${last}][${idx}:v]overlay=0:0:enable='between(t,${nar.cues[k].start},${nar.cues[k].end})'[o${idx}]`);
-      last = `o${idx}`; idx++;
-    });
+    // All caption cards enter as ONE timed image sequence: one FFmpeg input per cue exhausted macOS thread/file limits
+    // on long-form (~300 cues → "Resource temporarily unavailable"). Gaps are a transparent frame.
+    inputs.push('-f', 'concat', '-safe', '0', '-i', await captionTrack(cards.map((c: any) => c.out), nar.cues, cdir, W, H));
+    filters.push(`[${idx}:v]fps=30,format=rgba[cap];[${last}][cap]overlay=0:0:eof_action=pass[o${idx}]`);
+    last = `o${idx}`; idx++;
     for (const o of anim) {
       const d = o.end - o.start;
       inputs.push('-loop', '1', '-framerate', '30', '-t', d.toFixed(3), '-i', o.out);
