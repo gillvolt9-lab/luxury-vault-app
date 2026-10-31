@@ -362,7 +362,7 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   const missing = sc.sections.map((_: any, i: number) => i).filter((i: number) => !selection[i]);
   const coverage_ = sc.sections.map((sec: any, i: number) => { const c = candidates.find(x => x.id === selection[i]); return { section: i, heading: sec.heading, candidateId: c?.id || null, subject: c?.subject || null, available: candidates.filter(x => x.section === i && !x.rejected && x.rights === 'cleared').length, rejected: candidates.filter(x => x.section === i && x.rejected).length }; });
   const plan = scenePlan(story, sc, candidates, selection);
-  docs.put('story', { id: story.id, footage: { at: new Date().toISOString(), scriptVersion: sc.version, entity, candidates, selection, missing, coverage: coverage_, scenePlan: plan, references, unavailable: [...new Set(unavailable)] } });
+  docs.put('story', { id: story.id, footage: { at: new Date().toISOString(), scriptVersion: sc.version, entity, candidates: pruneCandidates(candidates, selection), selection, missing, coverage: coverage_, scenePlan: plan, references, unavailable: [...new Set(unavailable)] } });
   const rejected = candidates.filter(c => c.rejected).length;
   const gate = footageGate(story, sc, candidates, selection);
   if (!gate.ok) {
@@ -372,6 +372,20 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   }
   if (missing.length) events.log('warn', 'footage', `No cleared subject footage for ${missing.length}/${sc.sections.length} scene(s); ${rejected} candidate(s) rejected`, story.id);
   else events.log('success', 'footage', `${single ? `Scene ${onlySection! + 1} re-searched; s` : 'S'}ubject footage selected for all ${sc.sections.length} scenes (${rejected} unsuitable candidates rejected)`, story.id);
+}
+
+/** Keep what the story can use: selected, usable (not rejected), user-rejected (so they stay rejected on rescan) and a
+ *  few automatic rejections per scene for diagnostics. Storing every rejected library/search hit made each story
+ *  ~3,700 candidates (~3 MB) and froze the app when all stories were loaded. */
+export const KEEP_AUTO_REJECTED_PER_SCENE = 8;
+export function pruneCandidates(candidates: any[], selection: Record<number, string | null>) {
+  const selected = new Set(Object.values(selection).filter(Boolean));
+  const autoKept: Record<number, number> = {};
+  return candidates.filter(c => {
+    if (selected.has(c.id) || !c.rejected || c.rejectedBy === 'user') return true;
+    autoKept[c.section] = (autoKept[c.section] || 0) + 1;
+    return autoKept[c.section] <= KEEP_AUTO_REJECTED_PER_SCENE;
+  });
 }
 
 /** Pre-render gate: share of narration time whose selected footage is the actual subject (exact or brand-level). The

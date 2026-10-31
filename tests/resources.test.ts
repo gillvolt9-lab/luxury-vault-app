@@ -70,3 +70,12 @@ test('resource limits are validated and saving them does not touch running jobs'
   assert.throws(() => updateSettings({ resources: { ramReserveGb: 0 } } as any), /ramReserveGb/);
   void docs;
 });
+
+test('footage candidates are pruned on save: selected, usable and user-rejected kept; automatic rejections capped per scene', async () => {
+  const { pruneCandidates, KEEP_AUTO_REJECTED_PER_SCENE } = await import('../src/server/pipeline');
+  const c: any[] = [{ id: 'sel', section: 0, rejected: false }, { id: 'ok', section: 0, rejected: false }, { id: 'u', section: 0, rejected: true, rejectedBy: 'user' }];
+  for (let i = 0; i < 500; i++) c.push({ id: `a${i}`, section: i % 2, rejected: true, rejectedBy: 'auto' });
+  const kept = pruneCandidates(c, { 0: 'sel', 1: null });
+  assert.ok(['sel', 'ok', 'u'].every(id => kept.some((k: any) => k.id === id)));
+  assert.equal(kept.filter((k: any) => k.rejectedBy === 'auto').length, 2 * KEEP_AUTO_REJECTED_PER_SCENE);
+});
