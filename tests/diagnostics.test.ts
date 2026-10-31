@@ -50,3 +50,13 @@ test('a story awaiting approval whose render file is gone is critical; publish b
   assert.equal(diagnostics().ok, false);
   assert.equal(docs.get('story', gone.id)!.status, 'awaiting_approval', 'diagnosis never changes state');
 });
+
+test('duplicate AI calls are measured from logged prompt hashes (evidence for a cache, not a guess)', async () => {
+  const { duplicateCalls } = await import('../src/server/llm');
+  const before = duplicateCalls();
+  for (const h of ['aa', 'aa', 'aa', 'bb']) docs.put('spend', { provider: 'groq', task: 'script', ok: true, promptHash: `dup-${h}`, usd: 0.01, tokens: 100 });
+  docs.put('spend', { provider: 'groq', task: 'script', ok: false, promptHash: 'dup-aa', usd: 0, tokens: 0 });
+  const d = duplicateCalls();
+  assert.equal(d.calls - before.calls, 4); assert.equal(d.duplicates - before.duplicates, 2, 'two repeats of aa; failures do not count');
+  assert.ok(Math.abs(d.wastedUsd - before.wastedUsd - 0.02) < 1e-9);
+});

@@ -35,4 +35,7 @@ App source: `~/luxury-vault-app` (branch `phase1-native-ui`). The `EVERYTHING LU
 No publishing-mode/visibility/approval changes without the owner. No deletion of data or renders. No new paid services without cost + alternatives. Every feature ships with tests; results are measured, not claimed.
 
 ## 4. Progress log
-- 2026-10-31 — items 1 done (commits f350f0e, 0f8c747, 199f881); item 2 started.
+- 2026-10-31 — item 1 done (f350f0e, 0f8c747, 199f881).
+- 2026-10-31 — item 2 done (20daa80, 883118b): `diagnostics.ts`, `/api/self-check`, Diagnostics page, alerts once per incident. First live run found: footage gate failing 50×/24 h, 133 script-less stories sent to footage by auto-recovery (fixed in 07195b2), QC held by memory pressure.
+- 2026-10-31 — long-form visual variety (883118b): Commons subject-family images; proof story usable unique images 24 → 87; planner repeats least-recently-shown (test fails on old planner, passes on new).
+- 2026-10-31 — item 3 started: prompt hash logged per AI call; `/api/ai/duplicates` reports duplicate rate and wasted cost. Decide on a cache after ~7 days of data.

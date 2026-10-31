@@ -4,6 +4,7 @@
 // cooldown, kill switch respected — in the owner's preferred order (or cheapest first), and never falls back to a
 // paid provider unless the owner allowed it. Every decision and call is recorded (provider, model, tokens, latency,
 // cost; null cost = unknown, never a fake 0). Endpoints, model ids and prices were checked against official docs (Oct 2026).
+import { createHash } from 'node:crypto';
 import { getSettings } from './settings';
 import { getSecret, SecretKey } from './secrets';
 import { docs, kv, events, redact, JobError } from './db';
@@ -155,6 +156,8 @@ export async function llm(prompt: string, opts: CallOpts = {}): Promise<string> 
   const task = opts.task || 'script';
   const messages = [...(opts.system ? [{ role: 'system', content: opts.system }] : []), { role: 'user', content: prompt }];
   const plan = route(task, opts.storyId, opts.provider);
+  // Measured before any cache is built: identical requests share a hash (see duplicateCalls).
+  const promptHash = createHash('sha256').update(JSON.stringify([task, messages, !!opts.json])).digest('hex').slice(0, 16);
   const routeNote = plan.decisions.map(d => `${d.provider}: ${d.reason}`).join('; ');
   if (!plan.chain.length) {
     const msg = `No eligible AI provider for ${task} — ${routeNote}`;
@@ -166,7 +169,7 @@ export async function llm(prompt: string, opts: CallOpts = {}): Promise<string> 
     for (let attempt = 0; attempt <= (l.maxRetries ?? 2); attempt++) {
       try {
         const r = await callOnce(p, messages, opts);
-        docs.put('spend', { storyId: opts.storyId, provider: p, model: r.model, task, usd: r.usd, billing: billing(p), tokens: (r.inTok || 0) + (r.outTok || 0), inputTokens: r.inTok, outputTokens: r.outTok, latencyMs: r.ms, ok: true, fallback: errors.length > 0, route: plan.decisions, strategy: plan.strategy });
+        docs.put('spend', { storyId: opts.storyId, provider: p, model: r.model, task, promptHash, usd: r.usd, billing: billing(p), tokens: (r.inTok || 0) + (r.outTok || 0), inputTokens: r.inTok, outputTokens: r.outTok, latencyMs: r.ms, ok: true, fallback: errors.length > 0, route: plan.decisions, strategy: plan.strategy });
         const budget = getSettings().runner.monthlyBudgetUsd;
         if (r.usd && monthSpend() >= budget * 0.8) events.log('warn', 'ai', `AI spend this month is $${monthSpend().toFixed(2)} of the $${budget} budget`);
         return r.text;
@@ -251,6 +254,15 @@ export function providerOverview() {
 }
 
 /** Recent routing decisions (which provider/model handled each task, and why). */
+/** How many successful AI calls repeated an identical earlier request, and what they cost — the evidence for (or
+ *  against) a response cache. */
+export function duplicateCalls(days = 7, now = Date.now()) {
+  const calls = docs.list('spend').filter(s => s.ok && s.promptHash && now - Date.parse(s.createdAt) < days * 864e5);
+  const seen = new Set<string>(); let duplicates = 0, usd = 0, tokens = 0;
+  for (const c of [...calls].reverse()) { if (seen.has(c.promptHash)) { duplicates++; usd += c.usd || 0; tokens += c.tokens || 0; } seen.add(c.promptHash); }
+  return { days, calls: calls.length, duplicates, rate: calls.length ? +(duplicates / calls.length).toFixed(3) : 0, wastedUsd: +usd.toFixed(4), wastedTokens: tokens };
+}
+
 export function recentDecisions(limit = 25) {
   return docs.list('spend').filter(s => (TASKS as readonly string[]).includes(s.task)).slice(0, limit).map(s => ({ at: s.createdAt, task: s.task, storyId: s.storyId || null, provider: s.provider, model: s.model, ok: s.ok !== false, fallback: !!s.fallback, usd: s.usd ?? null, error: s.error || null, route: s.route || null }));
 }
