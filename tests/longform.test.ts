@@ -29,3 +29,13 @@ test('a long-form QC PASS still waits for human approval even when the approval 
   assert.equal(docs.get('story', st.id)!.status, 'awaiting_approval');
   updateSettings({ runner: { approval: 'manual' } } as any);
 });
+
+test('script analysis judges long-form on its own runtime window, not the 60 s Shorts limit', async () => {
+  const { analyzeScript } = await import('../src/server/text');
+  const long = { hook: 'Why is this egg the rarest?', sections: Array(10).fill({ narration: 'Peter Carl Fabergé made it in Saint Petersburg. '.repeat(10) }), ending: 'Watch the next story from the vault.' };
+  const a = analyzeScript(long, { bannedPhrases: [], verifiedText: '', wpm: 131, minSec: 420, maxSec: 660, repeatMin: 4 });
+  assert.ok(!a.issues.some((i: string) => /Shorts/.test(i)), a.issues.join('; '));
+  const short = analyzeScript(long, { bannedPhrases: [], verifiedText: '' });
+  assert.ok(short.issues.some((i: string) => /60s limit for Shorts/.test(i)));
+  assert.ok(analyzeScript({ ...long, sections: [{ narration: 'Peter Carl Fabergé. Peter Carl Fabergé.' }] }, { bannedPhrases: [], verifiedText: '', repeatMin: 4 }).repetitions.length === 0, 'two uses of a name are not flagged in long-form');
+});

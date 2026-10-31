@@ -81,7 +81,7 @@ export function scoreIdea(idea: { title: string; publishedAt?: string; category:
 
 export const FILLERS = ['basically', 'actually', 'literally', 'really', 'very', 'just', 'simply', 'truly', 'kind of', 'sort of', 'you know', 'incredible', 'amazing', 'insane'];
 
-export function analyzeScript(script: { hook: string; sections: { narration: string }[]; ending: string }, opts: { bannedPhrases: string[]; verifiedText: string; wpm?: number }) {
+export function analyzeScript(script: { hook: string; sections: { narration: string }[]; ending: string }, opts: { bannedPhrases: string[]; verifiedText: string; wpm?: number; minSec?: number; maxSec?: number; repeatMin?: number }) {
   const parts = [script.hook, ...script.sections.map(s => s.narration), script.ending];
   const full = parts.join(' ');
   const words = full.split(/\s+/).filter(Boolean);
@@ -95,15 +95,16 @@ export function analyzeScript(script: { hook: string; sections: { narration: str
   const tri = new Map<string, number>();
   const w = words.map(x => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''));
   for (let i = 0; i + 2 < w.length; i++) { const k = w.slice(i, i + 3).join(' '); if (tokens(k).length >= 2) tri.set(k, (tri.get(k) || 0) + 1); }
-  const repetitions = [...tri].filter(([, n]) => n > 1).map(([phrase, count]) => ({ phrase, count }));
+  const repetitions = [...tri].filter(([, n]) => n >= (opts.repeatMin ?? 2)).map(([phrase, count]) => ({ phrase, count }));
   const verifiedNums = new Set(numbersIn(opts.verifiedText));
   const unsupportedNumbers = [...new Set(numbersIn(full))].filter(n => !verifiedNums.has(n));
   const hookWords = script.hook.split(/\s+/).filter(Boolean).length;
   const issues: string[] = [];
   if (hookWords > 25) issues.push(`Hook is ${hookWords} words; aim for ≤ 25 to land in the first 5 seconds.`);
   if (!/[?!]|\b(you|your)\b/i.test(script.hook)) issues.push('Hook has no question or direct address.');
-  if (runtimeSec > 60) issues.push(`Estimated runtime ${runtimeSec}s exceeds 60s Shorts limit.`);
-  if (runtimeSec < 25) issues.push(`Estimated runtime ${runtimeSec}s is very short.`);
+  const maxSec = opts.maxSec ?? 60, minSec = opts.minSec ?? 25;
+  if (runtimeSec > maxSec) issues.push(`Estimated runtime ${runtimeSec}s exceeds the ${maxSec}s limit${maxSec === 60 ? ' for Shorts' : ''}.`);
+  if (runtimeSec < minSec) issues.push(`Estimated runtime ${runtimeSec}s is ${minSec > 60 ? `under the ${minSec}s long-form minimum` : 'very short'}.`);
   if (script.ending.split(/\s+/).length < 6) issues.push('Ending is abrupt.');
   if (!/\b(follow|subscribe|watch|next|comment)\b/i.test(script.ending) && !/\?/.test(script.ending)) issues.push('Ending lacks a closing prompt or loop-back.');
   for (const f of fillers) issues.push(`Filler "${f.word}" ×${f.count}.`);

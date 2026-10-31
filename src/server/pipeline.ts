@@ -66,6 +66,8 @@ export async function discover(report: Report) {
 
 // ---------------------------------------------------------------- research
 export const isLongform = (story: Doc) => story.format === 'longform';
+/** Long-form scripts are judged on the long-form runtime window and only flag phrases repeated 4+ times (names recur over 1,000 words). */
+const analysisOpts = (story: Doc) => { if (!isLongform(story)) return {}; const r: any = getSettings().runner; return { wpm: measuredWpm(getSettings().voice.longformVoice || 'dan'), minSec: r.longformMinSec ?? 480, maxSec: r.longformMaxSec ?? 660, repeatMin: 4 }; };
 export async function research(story: Doc, report: Report) {
   const long = isLongform(story);
   report(5, 'Locating subject');
@@ -112,7 +114,7 @@ export function qcScriptAnalysis(story: Doc) {
   const sc = currentScript(story);
   const claims = story.research?.claims || [];
   const verified = claims.filter((c: any) => ['approved', 'auto', 'corrected'].includes(c.review));
-  const analysis = sc ? analyzeScript(sc, { bannedPhrases: getSettings().brand.bannedPhrases, verifiedText: verifiedClaims(story).join(' ') }) : null;
+  const analysis = sc ? analyzeScript(sc, { bannedPhrases: getSettings().brand.bannedPhrases, verifiedText: verifiedClaims(story).join(' '), ...analysisOpts(story) }) : null;
   return { analysis, evidence: { scriptVersion: story.scriptVersion ?? null, verifiedClaims: verified.map((c: any) => c.id), pendingClaims: claims.filter((c: any) => c.review === 'pending').map((c: any) => c.id), rejectedClaims: claims.filter((c: any) => c.review === 'rejected').map((c: any) => c.id) } };
 }
 export const verifiedClaims = (s: Doc) => (s.research?.claims || []).filter((c: any) => c.review === 'approved' || c.review === 'auto' || c.review === 'corrected').map((c: any) => c.correction || c.text);
@@ -154,14 +156,14 @@ Voice: sophisticated, cinematic, precise; no hype words. Never use: ${s.brand.ba
 Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${story.hookStyle ? `written as a ${story.hookStyle} hook` : 'a question or striking statement'}","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"1-3 sentences","visual":"what is on screen","query":"specific footage search e.g. 'Patek Philippe 5270 dial close-up'"}],"ending":"1-2 sentences with a closing prompt"}. 3-5 sections.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`, { storyId: story.id, temperature: 0.8, task: 'script' });
   if (!out.hook || !Array.isArray(out.sections) || !out.sections.length) throw new Error('Model returned an incomplete script');
   report(70, 'Analyzing structure');
-  let analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
+  let analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' '), ...analysisOpts(story) });
   // Self-correction: models sometimes add figures from memory. Ask for a rewrite (max 2) naming the unverified figures.
   for (let attempt = 1; attempt <= 2 && (analysis.unsupportedNumbers.length || analysis.banned.length); attempt++) {
     report(70 + attempt * 5, `Removing unverified figures (${analysis.unsupportedNumbers.join(', ')})`);
     const fixed = await llmJson<any>(`Rewrite this script JSON keeping the same structure and voice. Remove or rephrase every sentence containing these unverified figures: ${analysis.unsupportedNumbers.join(', ') || 'none'}. Remove these phrases: ${analysis.banned.join('; ') || 'none'}. Do not introduce any number that is not in this verified list:\n- ${facts.join('\n- ')}\n\nSCRIPT JSON:\n${JSON.stringify(out)}`, { storyId: story.id, temperature: 0.3, task: 'script' });
     if (!fixed.hook || !Array.isArray(fixed.sections) || !fixed.sections.length) break;
     Object.assign(out, fixed);
-    analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
+    analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' '), ...analysisOpts(story) });
     events.log('info', 'script', `Self-correction pass ${attempt}: ${analysis.unsupportedNumbers.length ? `still unverified: ${analysis.unsupportedNumbers.join(', ')}` : 'all figures verified'}`, story.id);
   }
   // Duration gate: fit the Short before any voice/footage/render work. Shorten by meaning (max 2 passes), never by
@@ -174,7 +176,7 @@ Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${
     const shorter = await llmJson<any>(`Shorten this script JSON to at most ${target} words of narration in total (hook + sections + ending), keeping the same JSON structure, the strongest verified facts, the hook's meaning and the ending. Do not add any fact or number.\n${JSON.stringify({ title: out.title, thumbText: out.thumbText, hook: out.hook, hooks: out.hooks, sections: out.sections, ending: out.ending })}`, { task: 'script', storyId: story.id });
     if (!shorter?.hook || !Array.isArray(shorter.sections) || !shorter.sections.length) break;
     Object.assign(out, shorter);
-    analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') });
+    analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' '), ...analysisOpts(story) });
     est = estimateNarrationSec(out, wpm);
     events.log('info', 'script', `Shortening pass ${attempt}: ~${est}s at the measured ${wpm} wpm (limit ${maxSec}s)`, story.id);
   }
@@ -185,7 +187,7 @@ Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${
     if (est < minSec) {
       report(88, `Adding depth (~${est}s < ${minSec}s)`);
       const deeper = await llmJson<any>(`This documentary script is ${Math.round(est / 60)} minutes; it should be ${Math.round(minSec / 60)}-${Math.round(maxSec / 60)} minutes. Expand it using ONLY these verified facts and genuine context — add explanation, consequences and comparisons that are supported; do not repeat points, do not pad, do not invent facts. Keep the same JSON structure.\nFACTS:\n- ${facts.join('\n- ')}\nSCRIPT:\n${JSON.stringify({ title: out.title, thumbText: out.thumbText, hook: out.hook, hooks: out.hooks, sections: out.sections, ending: out.ending })}`, { task: 'script', storyId: story.id });
-      if (deeper?.hook && Array.isArray(deeper.sections) && deeper.sections.length) { Object.assign(out, deeper); analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' ') }); est = estimateNarrationSec(out, wpm); analysis = { ...analysis, runtimeSec: Math.round(est) }; }
+      if (deeper?.hook && Array.isArray(deeper.sections) && deeper.sections.length) { Object.assign(out, deeper); analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' '), ...analysisOpts(story) }); est = estimateNarrationSec(out, wpm); analysis = { ...analysis, runtimeSec: Math.round(est) }; }
       events.log('info', 'script', `Long-form depth pass: ~${est}s at ${wpm} wpm`, story.id);
     }
     if (est < floor) throw new JobError(`Not enough verified material for a long-form video: ~${Math.round(est / 60)} min after a depth pass (minimum ${Math.round(floor / 60)} min) — research a broader subject or produce it as a Short`, 'quality');
@@ -200,7 +202,7 @@ export function saveScriptEdit(story: Doc, edit: any) {
   const s = getSettings();
   const base = currentScript(story) || {};
   const merged = { ...base, ...edit };
-  const analysis = analyzeScript(merged, { bannedPhrases: s.brand.bannedPhrases, verifiedText: verifiedClaims(story).join(' ') });
+  const analysis = analyzeScript(merged, { bannedPhrases: s.brand.bannedPhrases, verifiedText: verifiedClaims(story).join(' '), ...analysisOpts(story) });
   const version = (story.scripts?.length || 0) + 1;
   docs.put('story', { id: story.id, scripts: [...(story.scripts || []), { ...merged, version, at: new Date().toISOString(), author: 'user', analysis }], scriptVersion: version });
   events.log('info', 'script', `Script v${version} saved by editor`, story.id);
@@ -335,16 +337,18 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   const push = (c: any) => raw.push(c);
   const sections = sc.sections.map((_: any, i: number) => i).filter((i: number) => !single || i === onlySection);
 
-  report(5, `Searching Wikimedia Commons for “${entity}”`);
-  const commonsBySubject = await commonsSearch(entity, 12).catch(e => { unavailable.push(`Commons error: ${e.message}`); return []; });
+  // Commons full-text search fails on qualifiers like "(1911)" and on long phrases: search the plain name, short scene terms.
+  const searchName = entity.replace(/\s*\([^)]*\)/g, '').trim() || entity;
+  report(5, `Searching Wikimedia Commons for “${searchName}”`);
+  const commonsBySubject = await commonsSearch(searchName, isLongform(story) ? 30 : 12).catch(e => { unavailable.push(`Commons error: ${e.message}`); return []; });
   // Freely licensed motion footage of the subject (Commons hosts some CC/PD video); originals only, size-capped.
-  const commonsVideo = (await commonsSearch(entity, 6, 'video').catch(() => [])).filter(v => (v.bytes || 0) < 200e6 && (v.duration || 0) >= 3);
+  const commonsVideo = (await commonsSearch(searchName, 6, 'video').catch(() => [])).filter(v => (v.bytes || 0) < 200e6 && (v.duration || 0) >= 3);
   for (const i of sections) {
     const sec = sc.sections[i];
     report(10 + (i / sc.sections.length) * 80, `Scene ${i + 1}: “${sec.query}”`);
     const q = sec.query || sec.heading;
     for (const a of library) push({ id: `lib-${a.id}-${i}`, section: i, kind: a.type, source: 'library', title: a.title, text: `${a.title} ${(a.tags || []).join(' ')}`, thumb: a.thumbnail || (a.type === 'image' ? a.file : null), preview: a.type === 'video' ? a.file : null, duration: a.duration, width: a.width, height: a.height, license: a.license, author: a.attribution, rights: a.rights || rightsForLicense(a.license), assetId: a.id, originUrl: a.originUrl?.split('?')[0], ownerTagged: a.source === 'upload' });
-    const perScene = await commonsSearch(`${entity} ${q}`.slice(0, 120), 6).catch(() => []);
+    const perScene = await commonsSearch(`${searchName} ${q.split(/\s+/).filter((w: string) => !searchName.toLowerCase().includes(w.toLowerCase())).slice(0, 3).join(' ')}`, 6).catch(() => []);
     for (const c of [...commonsBySubject, ...perScene]) push({ id: `${c.id}-${i}`, section: i, kind: 'image', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, mime: c.mime, rights: rightsForLicense(c.license) });
     for (const c of commonsVideo) push({ id: `${c.id}-${i}`, section: i, kind: 'video', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, duration: c.duration, mime: c.mime, rights: rightsForLicense(c.license) });
     try {
