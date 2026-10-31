@@ -5,7 +5,7 @@ import os from 'node:os';
 import { docs, jobs, events, kv, backup, Doc, Job, classify, JobError, redact } from './db';
 import { getSecret } from './secrets';
 import { getSettings, updateSettings } from './settings';
-import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript } from './pipeline';
+import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript, isLongform } from './pipeline';
 import { notifyEvent, deliverQueued } from './notify';
 import { applyRetention } from './retention';
 import { admissible, policy as resourcePolicy, memory as resMemory, disk as resDisk } from './resources';
@@ -91,7 +91,8 @@ export function afterStage(storyId: string, stage: Stage) {
     const rep = story.qc?.[0];
     if (rep && !rep.verdict.startsWith('PASS')) { blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.reviewReason || rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`); return; }
     // QC is the final production gate: only now can a story become reviewable or auto-approved.
-    const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore;
+    // Long-form always waits for a human: the runner has no long-form slots yet, so it must never auto-approve into the Shorts calendar.
+    const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore && !isLongform(story);
     docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString(), renderVersion: story.renders?.[0]?.version } } : {}) });
     const held = rep?.checks?.filter((c: any) => c.status === 'warn').map((c: any) => c.label) || [];
     events.log('info', 'runner', auto ? 'Auto-approved after QC PASS' : s.approval === 'auto_on_pass' && held.length ? `Held for human review (auto-approval needs a clean PASS): ${held.join(', ')}` : 'Awaiting human approval', storyId);
