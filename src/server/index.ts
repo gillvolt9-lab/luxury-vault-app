@@ -86,7 +86,7 @@ const P = (req: Request, k: string) => String(req.params[k]);
 let toolCache: any = null;
 const getTools = async () => (toolCache ??= await tools());
 
-const slim = (x: any) => ({ id: x.id, title: x.package?.title || x.title, status: x.status, phase: phase(x, jobs.list({ storyId: x.id, limit: 1 })[0]), category: x.category, slot: x.slot, score: x.score, stage: nextStage(x), thumbnail: x.package?.thumbnail || x.research?.sources?.find((s: any) => s.image)?.image || null, publication: x.publication, blockedReason: x.blockedReason, qc: x.qc?.[0] ? { verdict: x.qc[0].verdict, score: x.qc[0].score } : null, updatedAt: x.updatedAt, createdAt: x.createdAt });
+const slim = (x: any) => ({ id: x.id, format: x.format === 'longform' ? 'longform' : 'short', title: x.package?.title || x.title, status: x.status, phase: phase(x, jobs.list({ storyId: x.id, limit: 1 })[0]), category: x.category, slot: x.slot, score: x.score, stage: nextStage(x), thumbnail: x.package?.thumbnail || x.research?.sources?.find((s: any) => s.image)?.image || null, publication: x.publication, blockedReason: x.blockedReason, qc: x.qc?.[0] ? { verdict: x.qc[0].verdict, score: x.qc[0].score } : null, updatedAt: x.updatedAt, createdAt: x.createdAt });
 
 app.get('/api/health', h(() => ({ ok: true, app: 'luxury-vault', version: require('../../package.json').version, role: ROLE, ...(LOOPBACK ? { pid: process.pid, dataDir: DATA_DIR } : {}) })));
 // Readiness: can this instance actually do its job right now (database writable, disk space, tools for its role)?
@@ -191,7 +191,7 @@ app.get('/api/runner', h(() => {
   const allJobs = jobs.list({ limit: 500 });
   return {
     settings: s.runner, goals: s.goals,
-    slots: upcomingSlots(new Date(), 7).map(d => { const st = slotStories.get(d.toISOString()); return { at: d.toISOString(), story: st ? slim(st) : null, productionStartsAt: new Date(d.getTime() - s.runner.prepHours * 36e5).toISOString() }; }),
+    slots: (['short', 'longform'] as const).flatMap(f => upcomingSlots(new Date(), 7, f).map(d => ({ d, f }))).sort((a, b) => +a.d - +b.d).map(({ d, f }) => { const st = slotStories.get(d.toISOString()); return { at: d.toISOString(), format: f, story: st ? slim(st) : null, productionStartsAt: new Date(d.getTime() - s.runner.prepHours * 36e5).toISOString() }; }),
     queue: all.filter(x => [...ACTIVE, 'blocked'].includes(x.status)).map(x => ({
       ...slim(x), reason: explain(x),
       stages: STAGES.map(st => { const j = allJobs.find(j => j.story_id === x.id && j.kind === st); return { stage: st, done: hasOutput(x, st), job: j ? { id: j.id, status: j.status, progress: j.progress, error: j.error, attempts: j.attempts, detail: j.detail } : null }; }),
@@ -789,7 +789,7 @@ app.get('/api/calendar', h(req => {
     const lc = lifecycle(st, js, s.runner.state);
     const at = st.publication?.publishedAt || st.publication?.publishAt || st.slot || null;
     const failedJob = js.find(j => j.status === 'failed');
-    return { id: st.id, title: st.package?.title || st.title, category: st.category, thumbnail: st.package?.thumbnail || null, at, slot: st.slot || null, lifecycle: lc, ...LIFECYCLE[lc],
+    return { id: st.id, format: st.format === 'longform' ? 'longform' : 'short', title: st.package?.title || st.title, category: st.category, thumbnail: st.package?.thumbnail || null, at, slot: st.slot || null, lifecycle: lc, ...LIFECYCLE[lc],
       status: st.status, videoId: st.publication?.videoId || null, url: st.publication?.videoId ? `https://www.youtube.com/watch?v=${st.publication.videoId}` : null, qc: st.qc?.[0] ? { verdict: st.qc[0].verdict, score: st.qc[0].score } : null,
       error: failedJob?.error || st.blockedReason || null, missedSlots: st.missedSlots || [] };
   };
@@ -798,7 +798,8 @@ app.get('/api/calendar', h(req => {
   return {
     timezone: s.runner.timezone, runnerState: s.runner.state, missedSlotPolicy: s.runner.missedSlotPolicy, maxUploadsPerDay: s.publishing.maxUploadsPerDay, publishingMode: s.publishing.mode, privacy: s.publishing.privacy,
     entries: dated.sort((a, b) => Date.parse(a.at!) - Date.parse(b.at!)),
-    openSlots: upcomingSlots(new Date(Math.max(from, Date.now())), Math.min(60, Math.ceil((to - Math.max(from, Date.now())) / 864e5))).filter(d => d.getTime() <= to && !taken.has(d.toISOString())).map(d => d.toISOString()),
+    openSlots: (['short', 'longform'] as const).flatMap(f => upcomingSlots(new Date(Math.max(from, Date.now())), Math.min(60, Math.ceil((to - Math.max(from, Date.now())) / 864e5)), f).filter(d => d.getTime() <= to && !taken.has(d.toISOString())).map(d => d.toISOString())).sort(),
+    openLongformSlots: upcomingSlots(new Date(Math.max(from, Date.now())), Math.min(60, Math.ceil((to - Math.max(from, Date.now())) / 864e5)), 'longform').filter(d => d.getTime() <= to && !taken.has(d.toISOString())).map(d => d.toISOString()),
     unscheduled: all.filter(st => !st.slot && !st.publication && ['in_production', 'awaiting_approval', 'approved', 'blocked'].includes(st.status)).map(entry),
     states: LIFECYCLE,
   };

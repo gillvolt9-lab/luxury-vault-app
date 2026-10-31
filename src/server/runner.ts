@@ -28,20 +28,23 @@ export function zonedToUtc(y: number, m: number, d: number, h: number, mi: numbe
   }
   return new Date(guess);
 }
-/** Upcoming publication slots honoring days, timezone and weekly cap. */
-export function upcomingSlots(from = new Date(), daysAhead = 14) {
+export type Format = 'short' | 'longform';
+export const formatOf = (st: Doc): Format => isLongform(st) ? 'longform' : 'short';
+/** Upcoming publication slots of one format, honoring days and timezone; the weekly cap applies to Shorts. */
+export function upcomingSlots(from = new Date(), daysAhead = 14, format: Format = 'short') {
   const r = getSettings().runner;
+  const times: string[] = format === 'longform' ? (r as any).longformSlots ?? [] : r.slots;
   const out: Date[] = [];
   const perWeek = new Map<string, number>();
   for (let i = 0; i <= daysAhead; i++) {
     const day = tzParts(new Date(from.getTime() + i * 864e5), r.timezone);
     if (!r.days.includes(day.wd)) continue;
-    for (const slot of r.slots) {
+    for (const slot of times) {
       const [h, mi] = slot.split(':').map(Number);
       const at = zonedToUtc(day.y, day.m, day.d, h, mi, r.timezone);
       if (at <= from) continue;
       const wk = weekKey(at, r.timezone);
-      if ((perWeek.get(wk) || 0) >= r.videosPerWeek) continue;
+      if (format === 'short' && (perWeek.get(wk) || 0) >= r.videosPerWeek) continue;
       perWeek.set(wk, (perWeek.get(wk) || 0) + 1);
       out.push(at);
     }
@@ -91,7 +94,7 @@ export function afterStage(storyId: string, stage: Stage) {
     const rep = story.qc?.[0];
     if (rep && !rep.verdict.startsWith('PASS')) { blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.reviewReason || rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`); return; }
     // QC is the final production gate: only now can a story become reviewable or auto-approved.
-    // Long-form always waits for a human: the runner has no long-form slots yet, so it must never auto-approve into the Shorts calendar.
+    // Long-form always waits for a human approval, whatever the approval rule.
     const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore && !isLongform(story);
     docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString(), renderVersion: story.renders?.[0]?.version } } : {}) });
     const held = rep?.checks?.filter((c: any) => c.status === 'warn').map((c: any) => c.label) || [];
@@ -115,7 +118,7 @@ export async function tick() {
   // 1. Failed-slot recovery: a slot passed before the video was ready → move to the next free slot.
   const taken = new Set(stories.filter(x => x.slot && x.status !== 'published').map(x => x.slot));
   for (const st of stories.filter(x => x.slot && ACTIVE.includes(x.status) && Date.parse(x.slot) < now.getTime() - 10 * 60_000 && !x.publication)) {
-    const free = s.missedSlotPolicy === 'unschedule' ? undefined : upcomingSlots(now).find(d => !taken.has(d.toISOString()));
+    const free = s.missedSlotPolicy === 'unschedule' ? undefined : upcomingSlots(now, 14, formatOf(st)).find(d => !taken.has(d.toISOString()));
     docs.put('story', { id: st.id, slot: free?.toISOString() || null, missedSlots: [...(st.missedSlots || []), st.slot] });
     if (free) taken.add(free.toISOString());
     events.log('warn', 'runner', `Missed slot ${st.slot}; ${free ? `rescheduled to ${free.toISOString()}` : 'unscheduled (policy) — choose a new time in the Calendar'}`, st.id);
@@ -125,11 +128,12 @@ export async function tick() {
   // 2. Fill slots whose production window has opened.
   const active = stories.filter(x => ACTIVE.includes(x.status));
   const horizon = now.getTime() + (s.prepHours + 1) * 36e5;
-  for (const slot of upcomingSlots(now)) {
+  // Each format fills only its own slots: a long-form idea never takes a Shorts slot, and vice versa.
+  for (const format of ['short', 'longform'] as Format[]) for (const slot of upcomingSlots(now, 14, format)) {
     if (slot.getTime() > horizon || active.length >= s.maxActive) break;
     if (taken.has(slot.toISOString())) continue;
-    const idle = active.find(x => !x.slot && x.status === 'in_production');
-    const pick = idle || stories.filter(x => x.status === 'idea' && !x.rejected).sort((a, b) => (b.pinned ? 1000 : 0) + b.score - ((a.pinned ? 1000 : 0) + a.score))[0];
+    const idle = active.find(x => !x.slot && x.status === 'in_production' && formatOf(x) === format);
+    const pick = idle || stories.filter(x => x.status === 'idea' && !x.rejected && formatOf(x) === format).sort((a, b) => (b.pinned ? 1000 : 0) + b.score - ((a.pinned ? 1000 : 0) + a.score))[0];
     if (!pick) {
       if (s.autoDiscover && Date.now() - lastDiscover > 30 * 60_000) { lastDiscover = Date.now(); jobs.enqueue('_system', 'discover'); events.log('info', 'runner', 'Idea inbox empty — discovery queued'); }
       break;
@@ -155,8 +159,8 @@ export async function tick() {
   const slotTaken = new Set(docs.list('story').filter(x => x.slot && !['archived', 'idea'].includes(x.status)).map(x => x.slot));
   // (Skipped for videos unscheduled by the 'unschedule' missed-slot policy: those wait for you to pick a time.)
   for (const st of docs.list('story').filter(x => x.status === 'approved' && !x.slot && !(s.missedSlotPolicy === 'unschedule' && x.missedSlots?.length))) {
-    const next = upcomingSlots(now, 28).find(d => !slotTaken.has(d.toISOString()));
-    if (!next) break;
+    const next = upcomingSlots(now, 28, formatOf(st)).find(d => !slotTaken.has(d.toISOString()));
+    if (!next) continue; // e.g. long-form with no long-form slots: it waits for a time chosen in the Calendar
     slotTaken.add(next.toISOString());
     docs.put('story', { id: st.id, slot: next.toISOString() });
     events.log('info', 'runner', `Approved — scheduled into the next free slot ${next.toISOString()}`, st.id);

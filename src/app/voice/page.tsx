@@ -98,6 +98,9 @@ function VoiceSettings({ s, onSaved }: { s: any; onSaved: (x: any) => void }) {
           <Field label="Voice" hint="System voices installed on this Mac. Add premium/enhanced voices in System Settings → Accessibility → Spoken Content."><select className="input" value={v.voice} onChange={e => setV({ ...v, voice: e.target.value })}>{(voices.data || [{ name: v.voice, locale: '' }]).map(x => <option key={x.name} value={x.name}>{x.name} {x.locale && `(${x.locale.replace('_', '-')})`}</option>)}</select></Field>
           <Field label={`Speaking rate · ${v.rate} wpm`}><input type="range" min={130} max={220} value={v.rate} onChange={e => setV({ ...v, rate: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
           <Field label="Target loudness (LUFS)" hint="Narration is normalized with EBU R128 loudnorm"><Segmented value={String(v.targetLufs)} onChange={x => setV({ ...v, targetLufs: +x })} options={[{ id: '-16', label: '−16' }, { id: '-14', label: '−14 (YouTube)' }, { id: '-12', label: '−12' }]} /></Field>
+          <Field label="Long-form narrator (Orpheus, local)" hint={`Long-form videos are always narrated by Orpheus (${v.orpheusModel}); if it fails the story stops — it never switches to another voice.`}>
+            <select className="input" value={v.longformVoice || 'dan'} onChange={e => setV({ ...v, longformVoice: e.target.value })}>{['dan', 'leo', 'zac', 'tara', 'leah', 'jess', 'mia', 'zoe'].map(x => <option key={x} value={x}>{x[0].toUpperCase() + x.slice(1)}{x === 'dan' ? ' (benchmarked)' : ''}</option>)}</select>
+          </Field>
           <div className="flex justify-end"><Button variant="primary" disabled={JSON.stringify(v) === JSON.stringify(s.voice)} onClick={() => save(v, 'Voice settings saved — applies to new narrations')}>Save</Button></div>
         </div>
       </Card>

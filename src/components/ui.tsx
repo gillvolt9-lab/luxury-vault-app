@@ -114,6 +114,8 @@ export function Badge({ tone = 'muted', children, className, dot }: { tone?: Ton
   return <span className={cn('inline-flex items-center gap-1 px-1.5 h-5 rounded-md border text-[10.5px] font-medium whitespace-nowrap', TONES[tone], className)}>{dot && <span className="w-1.5 h-1.5 rounded-full bg-current" />}{children}</span>;
 }
 export const statusTone = (s?: string): Tone => ({ idea: 'silver', in_production: 'info', awaiting_approval: 'warn', approved: 'gold', blocked: 'bad', published: 'ok', uploaded: 'info', dry_run: 'rose', skipped: 'muted', archived: 'muted', queued: 'muted', running: 'info', done: 'ok', failed: 'bad', cancelled: 'muted', PASS: 'ok', PASS_WARNING: 'warn', NEEDS_REVISION: 'warn', BLOCKED: 'bad', pass: 'ok', warn: 'warn', fail: 'bad' } as Record<string, Tone>)[s || ''] || 'muted';
+/** Shorts are the default and carry no badge; long-form is marked wherever a story appears. */
+export const FormatBadge = ({ format }: { format?: string }) => format === 'longform' ? <Badge tone="gold">Long-form</Badge> : null;
 export const StatusBadge = ({ status, phase }: { status: string; phase?: string }) => <Badge tone={statusTone(status)} dot>{phase && !['Draft', 'Blocked'].includes(phase) ? phase : STATUS_LABEL[status] || status.replace(/_/g, ' ')}</Badge>;
 
 export function Dot({ tone = 'ok', pulse }: { tone?: 'ok' | 'warn' | 'bad' | 'muted' | 'info' | 'gold'; pulse?: boolean }) {

@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Compass, Plus, Search, Pin, X, Play, Layers, Leaf, ExternalLink, Loader2 } from 'lucide-react';
 import { api, useApi, fmt } from '@/lib/api';
-import { Page, Card, Button, ActionButton, Badge, Async, Empty, Modal, Field, useToast, Segmented, Progress, Notice } from '@/components/ui';
+import { Page, Card, Button, ActionButton, Badge, Async, Empty, Modal, Field, useToast, Segmented, Progress, Notice, FormatBadge } from '@/components/ui';
 import { cn } from '@/lib/utils';
 
 const CATS = ['All', 'Watches', 'Automotive', 'Travel', 'Yachts', 'Fashion', 'Jewelry', 'Real Estate', 'Lifestyle'];
@@ -68,7 +68,7 @@ export default function DiscoverPage() {
                   <div className="flex gap-4 items-start">
                     <ScoreRing score={s.score} />
                     <div className="flex-1 min-w-0">
-                      <button onClick={() => setOpen(open === s.id ? null : s.id)} className="text-left text-[13.5px] text-ink hover:text-gold-2 leading-snug">{s.title}</button>
+                      <button onClick={() => setOpen(open === s.id ? null : s.id)} className="text-left text-[13.5px] text-ink hover:text-gold-2 leading-snug">{s.title} <FormatBadge format={s.format} /></button>
                       <div className="flex items-center gap-1.5 mt-1.5 flex-wrap text-[11.5px] text-ink-3">
                         {s.source?.source && <span>{s.source.source}</span>}{s.source?.publishedAt && <span>· {fmt.ago(s.source.publishedAt)}</span>}
                         <Badge tone="silver">{s.category}</Badge>
@@ -135,12 +135,12 @@ function ScoreRing({ score }: { score: number }) {
 }
 
 function AddIdea({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
-  const [f, setF] = useState({ title: '', angle: '', category: 'Watches', series: '' });
+  const [f, setF] = useState({ title: '', angle: '', category: 'Watches', series: '', format: 'short' });
   const [busy, setBusy] = useState(false);
   const toast = useToast();
   const submit = async () => {
     setBusy(true);
-    try { await api('/api/stories', { body: f }); toast('Idea added to the inbox', 'success'); setF({ title: '', angle: '', category: 'Watches', series: '' }); onDone(); }
+    try { await api('/api/stories', { body: f }); toast('Idea added to the inbox', 'success'); setF({ title: '', angle: '', category: 'Watches', series: '', format: 'short' }); onDone(); }
     catch (e: any) { toast(e.message, 'error'); } finally { setBusy(false); }
   };
   return (
@@ -152,6 +152,10 @@ function AddIdea({ open, onClose, onDone }: { open: boolean; onClose: () => void
           <Field label="Category"><select className="input" value={f.category} onChange={e => setF({ ...f, category: e.target.value })}>{CATS.slice(1).map(c => <option key={c}>{c}</option>)}</select></Field>
           <Field label="Series (optional)"><input className="input" value={f.series} onChange={e => setF({ ...f, series: e.target.value })} placeholder="e.g. Icons of Horology" /></Field>
         </div>
+        <Field label="Format"><select className="input" value={f.format} onChange={e => setF({ ...f, format: e.target.value })}>
+          <option value="short">Short — vertical, under 60 s</option>
+          <option value="longform">Long-form — 16:9, 8–10 min, Orpheus narration, always reviewed by you</option>
+        </select></Field>
         <Notice tone="info">Research will pull Wikipedia and news coverage for this subject and extract checkable claims before any script is written.</Notice>
       </div>
     </Modal>

@@ -47,3 +47,34 @@ test('a parenthetical year narrows the subject for Shorts but not for a long-for
   assert.equal(matchSubject('Fabergé Imperial Easter Egg', 'egg', t).subject, 'exact', 'long-form: any Imperial egg is the subject');
   assert.equal(matchSubject('Fabergé Imperial Easter Egg', 'egg', 'House of Fabergé Rose Trellis Egg Walters').subject, 'brand', 'a non-Imperial egg stays brand-level');
 });
+
+test('long-form has its own slots: none by default, at most 4, never on a Shorts time', async () => {
+  const { upcomingSlots } = await import('../src/server/runner');
+  assert.equal(upcomingSlots(new Date(), 7, 'longform').length, 0, 'off until the owner adds long-form times');
+  assert.throws(() => updateSettings({ runner: { longformSlots: ['08:00', '09:00', '11:00', '12:00', '13:00'] } } as any), /At most 4/);
+  assert.throws(() => updateSettings({ runner: { longformSlots: [getSettings().runner.slots[0]] } } as any), /already a Shorts slot/);
+  updateSettings({ runner: { longformSlots: ['07:30'] } } as any);
+  const lf = upcomingSlots(new Date(), 7, 'longform'), sh = new Set(upcomingSlots(new Date(), 7).map(d => d.toISOString()));
+  assert.ok(lf.length > 0 && lf.every(d => !sh.has(d.toISOString())));
+  updateSettings({ runner: { longformSlots: [] } } as any);
+});
+
+test('the runner never puts a long-form story into a Shorts slot, nor a Short into a long-form slot', async () => {
+  const { tick } = await import('../src/server/runner');
+  const prev = getSettings().runner;
+  updateSettings({ runner: { state: 'running', longformSlots: [], prepHours: 72, maxActive: 20 } } as any);
+  for (const s of docs.list('story')) if (['idea', 'approved'].includes(s.status)) docs.put('story', { id: s.id, status: 'archived' });
+  const lfIdea = docs.put('story', { status: 'idea', format: 'longform', title: 'Long-form slot idea', score: 999 });
+  const lfApproved = docs.put('story', { status: 'approved', format: 'longform', title: 'Long-form approved' });
+  await tick();
+  assert.equal(docs.get('story', lfIdea.id)!.status, 'idea', 'a long-form idea is not pulled into a Shorts slot');
+  assert.equal(docs.get('story', lfApproved.id)!.slot ?? null, null, 'approved long-form waits for a long-form slot or a manual time');
+  updateSettings({ runner: { longformSlots: ['07:30'] } } as any);
+  await tick();
+  const slot = docs.get('story', lfApproved.id)!.slot;
+  assert.ok(slot, 'gets a long-form slot once one exists');
+  const { upcomingSlots } = await import('../src/server/runner');
+  assert.ok(upcomingSlots(new Date(), 28, 'longform').some(d => d.toISOString() === slot));
+  for (const id of [lfIdea.id, lfApproved.id]) docs.put('story', { id, status: 'archived', slot: null });
+  updateSettings({ runner: { state: prev.state, longformSlots: [], prepHours: prev.prepHours, maxActive: prev.maxActive } } as any);
+});

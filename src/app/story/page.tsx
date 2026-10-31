@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { ArrowLeft, ExternalLink } from 'lucide-react';
 import { api, useStoryParam, fmt, media, STAGE_LABEL } from '@/lib/api';
-import { Page, Card, ActionButton, Badge, Async, Empty, Notice, StatusBadge, statusTone, KV } from '@/components/ui';
+import { Page, Card, ActionButton, Badge, Async, Empty, Notice, StatusBadge, statusTone, KV, FormatBadge } from '@/components/ui';
 import { useStory, StageBar, stagesOf } from '@/components/story';
 import { cn } from '@/lib/utils';
 
@@ -16,7 +16,7 @@ export default function StoryPage() {
     <Async q={q} rows={8}>{s => {
       const act = (action: string, extra = {}) => () => api(`/api/stories/${s.id}/action`, { body: { action, ...extra } });
       return (
-        <Page title={s.package?.title || s.title} subtitle={<span className="flex items-center gap-2"><Link href="/runner" className="text-ink-3 hover:text-gold flex items-center gap-1"><ArrowLeft className="w-3 h-3" />Runner</Link>· {s.category} · created {fmt.ago(s.createdAt)}</span>}
+        <Page title={s.package?.title || s.title} subtitle={<span className="flex items-center gap-2"><Link href="/runner" className="text-ink-3 hover:text-gold flex items-center gap-1"><ArrowLeft className="w-3 h-3" />Runner</Link>· {s.category} · created {fmt.ago(s.createdAt)} <FormatBadge format={s.format} /></span>}
           actions={<>
             <StatusBadge status={s.status} phase={s.phase} />
             {s.status === 'idea' && <ActionButton variant="primary" action={act('start')} success="Production started" onDone={q.reload}>Start production</ActionButton>}

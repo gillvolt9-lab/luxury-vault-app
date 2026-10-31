@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ChevronLeft, ChevronRight, CalendarClock, ExternalLink } from 'lucide-react';
 import { api, useApi, fmt } from '@/lib/api';
-import { Page, Card, Button, Badge, Async, Empty, Modal, Field, Segmented, useToast, Thumb, Notice, ActionButton } from '@/components/ui';
+import { Page, Card, Button, Badge, Async, Empty, Modal, Field, Segmented, useToast, Thumb, Notice, ActionButton, FormatBadge } from '@/components/ui';
 import { cn } from '@/lib/utils';
 
 // All dates are bucketed and labelled in the channel timezone (Settings → Runner), never this Mac's zone.
@@ -36,7 +36,7 @@ export default function CalendarPage() {
   const entries: any[] = q.data?.entries || [];
   const slots: string[] = q.data?.openSlots || [];
   const at = (k: string) => entries.filter(e => dayKey(e.at, tz) === k);
-  const Chip = ({ e }: { e: any }) => <button onClick={() => setSel(e)} className={cn('w-full text-left rounded-md border px-1.5 py-1 text-[10.5px] leading-tight', TONE[e.tone])}><div className="truncate font-medium">{e.title}</div><div className="opacity-80 tabular truncate">{fmt.time(e.at, tz)} · {e.label}</div></button>;
+  const Chip = ({ e }: { e: any }) => <button onClick={() => setSel(e)} className={cn('w-full text-left rounded-md border px-1.5 py-1 text-[10.5px] leading-tight', TONE[e.tone])}><div className="truncate font-medium">{e.format === 'longform' ? '▶ ' : ''}{e.title}</div><div className="opacity-80 tabular truncate">{fmt.time(e.at, tz)} · {e.label}</div></button>;
 
   return (
     <Page title="Publishing Calendar" subtitle={`Every scheduled, published and in-progress video · times in ${tz}`}
@@ -54,7 +54,7 @@ export default function CalendarPage() {
           <Async q={q} rows={8}>{() => view === 'agenda' ? (
             <div className="divide-y divide-line">{entries.filter(e => Date.parse(e.at) >= Date.now() - 864e5).length ? entries.filter(e => Date.parse(e.at) >= Date.now() - 864e5).map(e => (
               <button key={e.id} onClick={() => setSel(e)} className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-surface-2/50">
-                <div className="w-32 text-[12px] tabular text-ink-2">{fmt.dt(e.at, tz)}</div><Thumb src={e.thumbnail} className="w-14" /><div className="flex-1 min-w-0 text-[12.5px] truncate">{e.title}</div><span className={cn('text-[11px] px-2 py-0.5 rounded border', TONE[e.tone])}>{e.label}</span></button>))
+                <div className="w-32 text-[12px] tabular text-ink-2">{fmt.dt(e.at, tz)}</div><Thumb src={e.thumbnail} className="w-14" /><div className="flex-1 min-w-0 text-[12.5px] truncate">{e.title} <FormatBadge format={e.format} /></div><span className={cn('text-[11px] px-2 py-0.5 rounded border', TONE[e.tone])}>{e.label}</span></button>))
               : <Empty icon={<CalendarClock className="w-4 h-4" />} title="Nothing scheduled in the next 60 days" />}</div>
           ) : view === 'month' ? (
             <div className="grid grid-cols-7">
@@ -85,7 +85,7 @@ export default function CalendarPage() {
         </Card>
         <div className="space-y-4">
           <Card title="Needs a time" subtitle="In progress or approved, not yet scheduled">
-            {q.data?.unscheduled?.length ? q.data.unscheduled.map((e: any) => <button key={e.id} onClick={() => setSel(e)} className="w-full flex items-center gap-2 py-1.5 border-b border-line last:border-0 text-left"><div className="flex-1 min-w-0 text-[12px] truncate">{e.title}</div><span className={cn('text-[10.5px] px-1.5 rounded border', TONE[e.tone])}>{e.label}</span></button>) : <div className="text-ink-3 text-[12px]">Nothing waiting for a time.</div>}
+            {q.data?.unscheduled?.length ? q.data.unscheduled.map((e: any) => <button key={e.id} onClick={() => setSel(e)} className="w-full flex items-center gap-2 py-1.5 border-b border-line last:border-0 text-left"><div className="flex-1 min-w-0 text-[12px] truncate">{e.title} <FormatBadge format={e.format} /></div><span className={cn('text-[10.5px] px-1.5 rounded border', TONE[e.tone])}>{e.label}</span></button>) : <div className="text-ink-3 text-[12px]">Nothing waiting for a time.</div>}
           </Card>
           <Card title="Lifecycle">{q.data && Object.entries(q.data.states).map(([k, v]: any) => <div key={k} className="flex items-center gap-2 text-[11.5px] py-0.5"><span className={cn('w-3 h-3 rounded border', TONE[v.tone])} />{v.label}</div>)}<div className="flex items-center gap-2 text-[11.5px] py-0.5"><span className="w-3 h-3 rounded border border-dashed border-line-2" />open runner slot</div>
             <p className="text-[10.5px] text-ink-3 mt-2">“Published” only appears once YouTube confirms the video is public with its video ID.</p></Card>

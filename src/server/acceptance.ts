@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { docs, jobs, events, MEDIA_DIR } from './db';
 import { getSettings } from './settings';
-import { ROLE, upcomingSlots } from './runner';
+import { ROLE, upcomingSlots, formatOf } from './runner';
 import { storageConfig, headObject, putObject } from './objstore';
 
 const STAGE_KINDS = ['research', 'script', 'voice', 'footage', 'render', 'package', 'qc'];
@@ -35,7 +35,7 @@ export async function evaluateAcceptance(id: string) {
   // uploads (scheduling stays an explicit owner action).
   const done = !!st.acceptance.finishedAt; // a finished run is only reported, never advanced (no late scheduling/uploads)
   const taken = new Set(docs.list('story').map(s => s.slot).filter(Boolean));
-  const freeSlot = qcOk ? upcomingSlots(new Date(), 14).find(d => !taken.has(d.toISOString())) : undefined;
+  const freeSlot = qcOk ? upcomingSlots(new Date(), 14, formatOf(st)).find(d => !taken.has(d.toISOString())) : undefined;
   // Step: store — artifacts on disk, plus object storage when configured (uploaded once).
   const files = [st.renders?.[0]?.file, st.package?.thumbnail, st.narrations?.[0]?.srt].filter(Boolean) as string[];
   const onDisk = files.map(f => ({ file: f, exists: existsSync(mediaPath(f)) }));

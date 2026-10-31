@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Play, Pause, Square, RefreshCw, Download, AlertTriangle, Plus, X, CalendarClock } from 'lucide-react';
 import { api, useApi, fmt, API_BASE, STAGE_LABEL } from '@/lib/api';
-import { Page, Card, Button, ActionButton, Toggle, Field, Tabs, Badge, Dot, Progress, Async, Empty, Notice, Thumb, StatusBadge, Modal, useToast, Segmented, ChipEditor } from '@/components/ui';
+import { Page, Card, Button, ActionButton, Toggle, Field, Tabs, Badge, Dot, Progress, Async, Empty, Notice, Thumb, StatusBadge, Modal, useToast, Segmented, ChipEditor, FormatBadge } from '@/components/ui';
 import { cn } from '@/lib/utils';
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -78,8 +78,11 @@ export default function RunnerPage() {
                     <Field label="Timezone" hint={`Slots are wall-clock times in this zone (DST-safe)`}>
                       <select className="input" value={draft.runner.timezone} onChange={e => set('runner', 'timezone', e.target.value)}>{[...new Set([draft.runner.timezone, ...TIMEZONES])].map(t => <option key={t}>{t}</option>)}</select>
                     </Field>
-                    <Field label="Publication time slots" className="col-span-2">
+                    <Field label="Shorts time slots" className="col-span-2">
                       <SlotEditor slots={draft.runner.slots} onChange={v => set('runner', 'slots', v)} />
+                    </Field>
+                    <Field label="Long-form time slots" hint="Up to 4 a day, at times that aren't Shorts slots. Empty: long-form videos wait for a time you pick in the Calendar. Long-form is never auto-approved." className="col-span-2">
+                      <SlotEditor slots={draft.runner.longformSlots || []} max={4} onChange={v => set('runner', 'longformSlots', v)} />
                     </Field>
                     <Field label="Days" className="col-span-2">
                       <div className="flex gap-1.5">{DAYS.map((n, i) => {
@@ -135,7 +138,7 @@ export default function RunnerPage() {
             <Card className="col-span-4" title="Upcoming slots" subtitle="Next 7 days, after the weekly cap" actions={<Link href="/calendar" className="text-[11.5px] text-ink-3 hover:text-gold">Calendar →</Link>}>
               {d.slots.length ? <div className="space-y-1.5 max-h-[420px] overflow-auto -mr-2 pr-2">{d.slots.map((s: any) => (
                 <div key={s.at} className={cn('flex items-center gap-3 p-2 rounded-lg border', s.story ? 'border-line-2 bg-surface-2' : 'border-dashed border-line-2')}>
-                  <div className="w-[68px] text-center shrink-0 whitespace-nowrap"><div className="text-[10.5px] text-ink-3 uppercase">{new Date(s.at).toLocaleDateString(undefined, { weekday: 'short', timeZone: d.settings.timezone })}</div><div className="tabular text-[13px]">{fmt.time(s.at, d.settings.timezone)}</div></div>
+                  <div className="w-[68px] text-center shrink-0 whitespace-nowrap"><div className="text-[10.5px] text-ink-3 uppercase">{new Date(s.at).toLocaleDateString(undefined, { weekday: 'short', timeZone: d.settings.timezone })}</div><div className="tabular text-[13px]">{fmt.time(s.at, d.settings.timezone)}</div>{s.format === 'longform' && <div className="text-[9.5px] text-gold uppercase">long-form</div>}</div>
                   {s.story ? <Link href={`/story?story=${s.story.id}`} className="flex-1 min-w-0"><div className="text-[12px] truncate">{s.story.title}</div><div className="flex items-center gap-1.5 mt-0.5"><StatusBadge status={s.story.status} phase={s.story.phase} />{s.story.status === 'in_production' && <span className="text-[11px] text-ink-3">{STAGE_LABEL[s.story.stage]}</span>}</div></Link>
                     : <div className="flex-1 text-[11.5px] text-ink-3">{Date.parse(s.productionStartsAt) < Date.now() ? 'Open — production window started' : `Production starts ${fmt.until(s.productionStartsAt)}`}</div>}
                 </div>))}</div>
@@ -191,7 +194,7 @@ export default function RunnerPage() {
                           const elapsed = job.started_at && job.status === 'running' ? fmt.dur((Date.now() - Date.parse(job.started_at)) / 1000) : '';
                           return (
                             <tr key={job.id} className="border-b border-line last:border-0 align-middle">
-                              <td className="px-4 py-2.5"><Link href={`/story?story=${story.id}`} className="flex items-center gap-2.5 hover:text-gold"><Thumb src={story.thumbnail} className="w-14" /><span className="line-clamp-1 max-w-[260px]">{story.title}</span></Link></td>
+                              <td className="px-4 py-2.5"><Link href={`/story?story=${story.id}`} className="flex items-center gap-2.5 hover:text-gold"><Thumb src={story.thumbnail} className="w-14" /><span className="line-clamp-1 max-w-[260px]">{story.title}</span><FormatBadge format={story.format} /></Link></td>
                               <td className="py-2.5 pr-4"><span className="text-[11.5px] font-medium text-ink-2">{STAGE_LABEL[stage] || stage}</span></td>
                               <td className="py-2.5"><Badge tone={tone}>{label}</Badge></td>
                               <td className="py-2.5">{job.status === 'running' || job.status === 'done' ? (<><Progress value={job.progress} className="w-24 h-4" /><span className="ml-1 text-[11px] text-ink-3 tabular">{job.progress}%</span></>) : <span className="text-ink-3">—</span>}</td>
@@ -249,13 +252,13 @@ function Row({ label, hint, children }: any) {
   return <div className="flex items-center justify-between gap-4 p-3 rounded-lg bg-surface-2 border border-line"><div><div className="text-[12.5px]">{label}</div>{hint && <div className="text-[11.5px] text-ink-3 mt-0.5">{hint}</div>}</div>{children}</div>;
 }
 
-function SlotEditor({ slots, onChange }: { slots: string[]; onChange: (v: string[]) => void }) {
+function SlotEditor({ slots, onChange, max }: { slots: string[]; onChange: (v: string[]) => void; max?: number }) {
   const [v, setV] = useState('09:00');
   return (
     <div className="flex flex-wrap items-center gap-2">
       {slots.map(s => <span key={s} className="flex items-center gap-1 h-8 pl-3 pr-1.5 rounded-lg bg-surface-2 border border-line-2 tabular">{s}<button aria-label={`Remove ${s}`} onClick={() => onChange(slots.filter(x => x !== s))} className="text-ink-3 hover:text-bad p-0.5"><X className="w-3 h-3" /></button></span>)}
       <input type="time" value={v} onChange={e => setV(e.target.value)} className="input w-28 h-8" aria-label="New slot time" />
-      <Button size="sm" icon={<Plus className="w-3 h-3" />} onClick={() => v && !slots.includes(v) && onChange([...slots, v].sort())}>Add slot</Button>
+      <Button size="sm" icon={<Plus className="w-3 h-3" />} disabled={max != null && slots.length >= max} onClick={() => v && !slots.includes(v) && onChange([...slots, v].sort())}>Add slot</Button>
     </div>
   );
 }

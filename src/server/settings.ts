@@ -32,6 +32,7 @@ export const DEFAULT_SETTINGS = {
     // A story blocked in production is retried once, then archived and replaced by the next idea in its slot.
     autoReplaceBlocked: true,
     // Long-form narration length window (seconds, at the long-form voice's measured rate).
+    longformSlots: [] as string[], // long-form publication times (max 4/day); empty = long-form is scheduled by hand only
     longformMinSec: 480, longformMaxSec: 660, longformFloorSec: 420,
     retentionDays: 30, retentionAuto: false, // owner turns automatic deletion on after reviewing the plan
   },
@@ -101,6 +102,12 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   if (!['running', 'paused', 'stopped'].includes(r.state)) throw new Error('Invalid runner state');
   if (!Array.isArray(r.slots) || !r.slots.every(s => SLOT.test(s))) throw new Error('Slots must be HH:MM');
   r.slots = [...new Set(r.slots)].sort();
+  const lf = (r as any).longformSlots ?? [];
+  if (!Array.isArray(lf) || !lf.every((s: string) => SLOT.test(s))) throw new Error('Long-form slots must be HH:MM');
+  (r as any).longformSlots = [...new Set(lf as string[])].sort();
+  if ((r as any).longformSlots.length > 4) throw new Error('At most 4 long-form slots per day');
+  const clash = (r as any).longformSlots.filter((s: string) => r.slots.includes(s));
+  if (clash.length) throw new Error(`Long-form slot ${clash.join(', ')} is already a Shorts slot — pick a different time`);
   if (!r.days.every(d => Number.isInteger(d) && d >= 0 && d <= 6)) throw new Error('Days must be 0-6');
   try { new Intl.DateTimeFormat('en', { timeZone: r.timezone }); } catch { throw new Error(`Unknown timezone ${r.timezone}`); }
   for (const [key, min, max] of [['videosPerWeek', 0, 100], ['prepHours', 0.5, 72], ['qcMinScore', 0, 100], ['maxAttempts', 1, 10], ['maxActive', 1, 20], ['concurrency', 1, 15], ['monthlyBudgetUsd', 0, 10000], ['perVideoBudgetUsd', 0, 1000]] as const) {
@@ -108,6 +115,7 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
     if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${key} must be between ${min} and ${max}`);
     (r as any)[key] = v;
   }
+  if (!['dan', 'leo', 'zac', 'tara', 'leah', 'jess', 'mia', 'zoe'].includes((cur.voice as any).longformVoice)) throw new Error('Unknown Orpheus voice');
   const l = cur.llm;
   const P = PROVIDER_IDS, TASK_IDS = ['research', 'script', 'package', 'analysis'];
   if (!P.includes(l.provider)) throw new Error('Unknown AI provider');
