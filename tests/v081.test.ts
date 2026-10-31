@@ -256,3 +256,8 @@ test('unblock resumes from the stage that blocked, even when that stage left out
   const kinds = (await call('GET', '/api/jobs')).body.filter((j: any) => j.story_id === st.id && j.status === 'queued').map((j: any) => j.kind);
   assert.deepEqual(kinds, ['footage']);
 });
+
+test('the self-check endpoint serves diagnostic findings (not shadowed by the tools route)', async () => {
+  const r = await call('GET', '/api/self-check');
+  assert.equal(r.status, 200); assert.ok(Array.isArray(r.body.findings), JSON.stringify(r.body).slice(0, 200)); assert.equal(typeof r.body.ok, 'boolean');
+});

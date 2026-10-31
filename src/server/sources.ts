@@ -2,6 +2,7 @@
 // out of the box; Pexels and YouTube Data API need keys and report "unavailable" otherwise.
 import { getSecret } from './secrets';
 import { kv } from './db';
+import { subjectTokens } from './text';
 
 const YT_API = process.env.LV_YOUTUBE_API_BASE || 'https://www.googleapis.com';
 
@@ -112,9 +113,16 @@ export type CommonsItem = { id: string; file: string; title: string; description
 /** Search Wikimedia Commons for freely licensed images of a specific subject. */
 export async function commonsSearch(query: string, limit = 8, kind: 'bitmap' | 'video' | 'audio' = 'bitmap'): Promise<CommonsItem[]> {
   const q = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: `${query} filetype:${kind}`, gsrnamespace: '6', gsrlimit: String(limit), prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: '1920', format: 'json', origin: '*' });
+  return commonsItems(await commonsApi(q), kind);
+}
+
+const commonsApi = async (q: URLSearchParams) => {
   const r = await fetch(`https://commons.wikimedia.org/w/api.php?${q}`, { headers: UA, signal: AbortSignal.timeout(15000) });
-  if (!r.ok) throw new Error(`Commons search ${r.status}`);
-  const d = await r.json();
+  if (!r.ok) throw new Error(`Commons ${r.status}`);
+  return r.json();
+};
+
+function commonsItems(d: any, kind: 'bitmap' | 'video' | 'audio' = 'bitmap'): CommonsItem[] {
   const strip = (x?: string) => (x || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
   return Object.values(d.query?.pages || {}).map((p: any) => {
     const ii = p.imageinfo?.[0]; if (!ii) return null;
@@ -124,6 +132,40 @@ export async function commonsSearch(query: string, limit = 8, kind: 'bitmap' | '
     // Video/audio always need the original file (the thumb is a JPEG poster).
     return { id: `cm-${p.pageid}`, file, title: file.replace(/\.\w+$/, '').replace(/\((cc[- ]?by[^)]*|filmmusic|no copyright music)\)/gi, '').replace(/[_]+|\s-\s|-/g, ' ').replace(/\s+/g, ' ').trim(), description: strip(md.ImageDescription?.value).slice(0, 300), thumb: (ii.thumburl || ii.url).split('?')[0], downloadUrl: (kind === 'bitmap' && (ii.size > 15e6 || !/jpe?g|png/.test(ii.mime)) ? ii.thumburl || ii.url : ii.url).split('?')[0], width: ii.width, height: ii.height, mime: ii.mime, duration: ii.duration, bytes: ii.size, license: strip(md.LicenseShortName?.value) || 'unknown', author: strip(md.Artist?.value) || 'unknown', pageUrl: ii.descriptionurl, credit: strip(md.Credit?.value) } as CommonsItem;
   }).filter(Boolean) as CommonsItem[];
+}
+
+/** The subject's family on Commons: categories of files already matched → their shared parent (e.g. "Imperial Fabergé
+ *  eggs") → every sibling category's files. Long-form needs dozens of distinct images; full-text search returns the same
+ *  ~30 files for every scene. Each item's text carries its categories, the classification Commons editors made. */
+export async function commonsFamily(seedFiles: string[], subject: string, limit = 150): Promise<CommonsItem[]> {
+  const cats = async (titles: string[]) => {
+    if (!titles.length) return {} as Record<string, string[]>;
+    const d = await commonsApi(new URLSearchParams({ action: 'query', titles: titles.slice(0, 50).join('|'), prop: 'categories', clshow: '!hidden', cllimit: '500', format: 'json', origin: '*' }));
+    return Object.fromEntries(Object.values(d.query?.pages || {}).map((p: any) => [p.title, (p.categories || []).map((c: any) => c.title)])) as Record<string, string[]>;
+  };
+  const own = Object.values(await cats(seedFiles.slice(0, 15).map(f => `File:${f}`))).flat();
+  const counts = (xs: string[]) => [...xs.reduce((m, x) => m.set(x, (m.get(x) || 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1]).map(([x]) => x);
+  const parents = await cats(counts(own).slice(0, 12));
+  // The family is a parent shared by at least two of the matched files' categories and named after the subject
+  // ("Imperial Fabergé eggs", not the workmaster or museum that also groups them).
+  const words = subjectTokens(subject).filter(w => w.length > 3);
+  const named = (c: string) => words.filter(w => subjectTokens(c).some(t => t.startsWith(w) || w.startsWith(t))).length;
+  const shared = (c: string) => Object.values(parents).filter(ps => ps.includes(c)).length;
+  const family = counts(Object.values(parents).flat()).filter(c => named(c) && shared(c) >= 2).sort((a, b) => named(b) - named(a) || shared(b) - shared(a)).slice(0, 2);
+  const parentOf = new Map<string, string>();
+  for (const f of family) {
+    const d = await commonsApi(new URLSearchParams({ action: 'query', list: 'categorymembers', cmtitle: f, cmtype: 'subcat', cmlimit: '60', format: 'json', origin: '*' }));
+    for (const m of d.query?.categorymembers || []) if (!parentOf.has(m.title)) parentOf.set(m.title, f);
+  }
+  const label = (c: string) => c.replace(/^Category:/, '');
+  const out = new Map<string, CommonsItem>();
+  for (const c of [...new Set([...counts(own).slice(0, 12), ...parentOf.keys()])]) {
+    if (out.size >= limit) break;
+    const d = await commonsApi(new URLSearchParams({ action: 'query', generator: 'categorymembers', gcmtitle: c, gcmtype: 'file', gcmlimit: '12', prop: 'imageinfo', iiprop: 'url|size|mime|extmetadata', iiurlwidth: '1920', format: 'json', origin: '*' })).catch(() => null);
+    const parent = parentOf.get(c) || '';
+    for (const it of commonsItems(d || {})) if (!out.has(it.id) && /^image\/(jpe?g|png)/.test(it.mime || '')) out.set(it.id, { ...it, description: `${it.description} — ${label(c)}${parent ? ` — ${label(parent)}` : ''}`.slice(0, 400) });
+  }
+  return [...out.values()].slice(0, limit);
 }
 
 export async function pexelsVideos(query: string, orientation: 'portrait' | 'landscape', limit = 4) {

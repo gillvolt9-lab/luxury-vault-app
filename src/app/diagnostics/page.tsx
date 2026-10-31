@@ -8,7 +8,7 @@ const TONE: Record<string, any> = { critical: 'bad', warning: 'warn', info: 'mut
 
 /** What is wrong right now, measured from jobs, stories, files and providers — each finding says what to do. */
 export default function DiagnosticsPage() {
-  const q = useApi<any>('/api/diagnostics', 15000);
+  const q = useApi<any>('/api/self-check', 15000);
   return (
     <Page title="Diagnostics" subtitle="Problems the app has detected in itself, with the fix for each. Nothing here is changed automatically.">
       <Async q={q}>{(d: any) => (

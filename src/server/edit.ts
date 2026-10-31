@@ -57,6 +57,7 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
   // A candidate whose download failed twice is skipped automatically (a manual pick still forces a retry).
   const usable = (c: any) => c && !c.rejected && c.rights === 'cleared' && (c.downloadFailures || 0) < 2;
   const used = new Set<string>();
+  const lastUse = new Map<string, number>(); // media → index of the shot that last showed it
   const shots: Shot[] = [];
   let splitUsed = false, sectionTransition = 0, reframes = 0;
   const lastShotOf = (i: number, k: number) => i === n - 1 && k === Math.max(1, Math.min(8, Math.round((times[i].end - times[i].start) / TARGET_SHOT))) - 1;
@@ -81,8 +82,10 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
       // Out of new media: re-frame an earlier shot, but never the one directly before this cut.
       const prevKey = shots.length ? shots[shots.length - 1].candidateId : null;
       const prevMedia = prevKey ? mediaKey(fx.candidates.find((c: any) => c.id === prevKey) || {}) : null;
-      const pick = fresh || pool.find((c: any, j: number) => j >= k % Math.max(1, pool.length) && mediaKey(c) !== prevMedia) || pool.find((c: any) => mediaKey(c) !== prevMedia) || pool[0] || null;
-      if (pick) used.add(mediaKey(pick));
+      // Out of new media: the picture shown longest ago, so unavoidable repeats are spread as far apart as possible.
+      const stalest = [...pool].filter((c: any) => mediaKey(c) !== prevMedia).sort((a: any, b: any) => (lastUse.get(mediaKey(a)) ?? -1) - (lastUse.get(mediaKey(b)) ?? -1))[0];
+      const pick = fresh || stalest || pool[0] || null;
+      if (pick) { used.add(mediaKey(pick)); lastUse.set(mediaKey(pick), shots.length); }
       const reframe = !!pick && !fresh;
       let layout: Shot['layout'] = pick ? 'full' : 'card', secondaryId: string | null = null;
       // One comparison split per video: two distinct subject shots stacked when the narration compares.

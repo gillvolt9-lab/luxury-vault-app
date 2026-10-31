@@ -143,3 +143,16 @@ test('real render: stills with motion, comparison split, callouts, music bed, us
   const [R, G, B] = readFileSync(raw);
   assert.ok(R > 170 && G > 140 && B < 150, `gold divider pixel rgb(${R},${G},${B})`);
 });
+
+test('when pictures run out, repeats are spread as far apart as possible (least recently shown first)', () => {
+  // Long-form shape: many shots, the same 4 pictures offered to every section.
+  const long = { ...script, sections: Array.from({ length: 6 }, (_, i) => ({ heading: `S${i}`, narration: 'The Zephyr Tourbillon in detail. '.repeat(6), query: 'Zephyr Tourbillon' })) };
+  const segs = [{ start: 0, end: 3 }, ...Array.from({ length: 6 }, (_, i) => ({ start: 3 + i * 30, end: 33 + i * 30 })), { start: 183, end: 186 }];
+  // Same 4 pictures in every section, ranked a little differently per section (as search relevance is in reality).
+  const candidates = Array.from({ length: 6 }, (_, i) => ['w', 'x', 'y', 'z'].map((m, j) => ({ ...cand(`${m}-${i}`, i), relevance: 0.5 + ((j + i * 3) % 4) / 10, downloadUrl: `https://x/${m}.jpg` }))).flat();
+  const shots = planShots({ id: 'lru', footage: { entity: ENTITY, candidates, selection: {} } } as any, long, { version: 1, duration: 186, segments: segs }, new Set());
+  const seq = shots.map(s => candidates.find(c => c.id === s.candidateId)!.downloadUrl);
+  assert.ok(seq.length > 12, `many shots (${seq.length})`);
+  const gaps = seq.flatMap((m, k) => { const prev = seq.slice(0, k).lastIndexOf(m); return prev >= 0 ? [k - prev] : []; });
+  assert.ok(Math.min(...gaps) >= 4, `every picture waits for the other three before it repeats (min gap ${Math.min(...gaps)})`);
+});

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError } from './db';
 import { getSettings } from './settings';
 import { llmJson, provenance, visionJson, modelFor, Provider } from './llm';
-import { newsSearch, fetchArticleText, wikipedia, commonsSearch, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download, wikipediaFullText } from './sources';
+import { newsSearch, fetchArticleText, wikipedia, commonsSearch, commonsFamily, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download, wikipediaFullText } from './sources';
 import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit';
 import { runTextReviews, applyReviews } from './reviewers';
 import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
@@ -361,6 +361,9 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   report(5, `Searching Wikimedia Commons for “${searchName}”`);
   const commonsBySubject = await commonsSearch(searchName, isLongform(story) ? 30 : 12).catch(e => { unavailable.push(`Commons error: ${e.message}`); return []; });
   // Freely licensed motion footage of the subject (Commons hosts some CC/PD video); originals only, size-capped.
+  // Long-form: ~100 shots need far more distinct images than search returns — add the subject's Commons family,
+  // dealt round-robin so each scene gets different pictures (the subject gate still judges every one).
+  const family = isLongform(story) ? await commonsFamily(commonsBySubject.map(c => c.file), searchName, 150).catch(e => { unavailable.push(`Commons family error: ${e.message}`); return []; }) : [];
   const commonsVideo = (await commonsSearch(searchName, 6, 'video').catch(() => [])).filter(v => (v.bytes || 0) < 200e6 && (v.duration || 0) >= 3);
   for (const i of sections) {
     const sec = sc.sections[i];
@@ -368,7 +371,7 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
     const q = sec.query || sec.heading;
     for (const a of library) push({ id: `lib-${a.id}-${i}`, section: i, kind: a.type, source: 'library', title: a.title, text: `${a.title} ${(a.tags || []).join(' ')}`, thumb: a.thumbnail || (a.type === 'image' ? a.file : null), preview: a.type === 'video' ? a.file : null, duration: a.duration, width: a.width, height: a.height, license: a.license, author: a.attribution, rights: a.rights || rightsForLicense(a.license), assetId: a.id, originUrl: a.originUrl?.split('?')[0], ownerTagged: a.source === 'upload' });
     const perScene = await commonsSearch(`${searchName} ${q.split(/\s+/).filter((w: string) => !searchName.toLowerCase().includes(w.toLowerCase())).slice(0, 3).join(' ')}`, 6).catch(() => []);
-    for (const c of [...commonsBySubject, ...perScene]) push({ id: `${c.id}-${i}`, section: i, kind: 'image', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, mime: c.mime, rights: rightsForLicense(c.license) });
+    for (const c of [...commonsBySubject, ...perScene, ...family.filter((_, k) => k % sc.sections.length === i)]) push({ id: `${c.id}-${i}`, section: i, kind: 'image', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, mime: c.mime, rights: rightsForLicense(c.license) });
     for (const c of commonsVideo) push({ id: `${c.id}-${i}`, section: i, kind: 'video', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, duration: c.duration, mime: c.mime, rights: rightsForLicense(c.license) });
     try {
       const px = await pexelsVideos(q, orientation, 4);

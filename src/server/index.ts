@@ -399,7 +399,7 @@ app.post('/api/acceptance', h(req => startAcceptance(req.body?.title)));
 app.get('/api/acceptance', h(() => acceptanceRuns()));
 // ---- Autonomous Mode
 app.get('/api/resources', h(() => import('./resources').then(m => m.snapshot())));
-app.get('/api/diagnostics', h(() => import('./diagnostics').then(m => m.diagnostics())));
+app.get('/api/self-check', h(() => import('./diagnostics').then(m => m.diagnostics())));
 app.get('/api/qc/reviewers', h(() => import('./reviewers').then(m => m.reviewerOptions())));
 // Small, real test review (text only, ~1 request) to confirm the provider answers in the required format.
 app.post('/api/qc/reviewers/:id/test', h(async req => {
