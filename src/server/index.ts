@@ -1,5 +1,6 @@
 // Luxury Vault local service: JSON API + static UI + media, bound to 127.0.0.1.
 import { problemCount } from './diagnostics';
+import { rendersToday } from './resources';
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'node:path';
 import os from 'node:os';
@@ -828,7 +829,7 @@ app.get('/api/cloud', h(() => {
   const s = getSettings(), c = s.cloud as any;
   const ws = docs.list('worker').map(w => ({ id: w.id, name: w.name, type: w.type, location: w.type === 'local' ? (String(w.id).startsWith('local-') ? 'this Mac' : 'this instance') : 'remote', status: Date.now() - Date.parse(w.lastSeen) > 60_000 ? 'offline' : w.status, lastSeen: w.lastSeen, current: w.current || [], capabilities: w.capabilities }));
   const live = jobs.list({ limit: 200 }).filter(j => j.status === 'queued' || j.status === 'running').map(j => ({ id: j.id, kind: j.kind, status: j.status, worker: j.worker, storyId: j.story_id, attempts: j.attempts, startedAt: j.started_at }));
-  return { mode: c.mode, role: ROLE, thisWorker: LOCAL_WORKER, coordinatorUrl: c.coordinatorUrl, workersPaused: c.workersPaused, externalAiKill: !!(s.llm as any).externalKill, maxRendersPerDay: c.maxRendersPerDay, hybridKinds: c.hybridKinds,
+  return { mode: c.mode, role: ROLE, thisWorker: LOCAL_WORKER, coordinatorUrl: c.coordinatorUrl, workersPaused: c.workersPaused, externalAiKill: !!(s.llm as any).externalKill, maxRendersPerDay: c.maxRendersPerDay, rendersToday: rendersToday(), hybridKinds: c.hybridKinds,
     storage: { endpoint: c.storage.endpoint, bucket: c.storage.bucket, region: c.storage.region, configured: !!storageConfig(), backups: c.storage.backups, archiveDeliverables: c.storage.archiveDeliverables, backupKeep: c.storage.backupKeep, lastTest: kv.get('storage_test', null as any) },
     coordinatorTest: kv.get('coordinator_test', null as any), workers: ws, jobs: live, cost: cloudCost() };
 }));

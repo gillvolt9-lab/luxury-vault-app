@@ -67,6 +67,8 @@ function Limits({ d, onSaved }: { d: any; onSaved: () => void }) {
   );
 }
 
+const StoryLink = ({ j }: { j: any }) => j.storyId === '_system' ? <span className="flex-1 truncate text-ink-3">{j.title}</span> : <a href={`/story?story=${j.storyId}`} className="flex-1 min-w-0 truncate hover:text-gold" title={j.title}>{j.title}</a>;
+
 function Queue({ d, onChange }: { d: any; onChange: () => void }) {
   const act = (id: string, action: string, body: any = {}) => api(`/api/jobs/${id}/${action}`, { body });
   const etaFor = (id: string) => d.eta.running.find((r: any) => r.id === id);
@@ -75,11 +77,11 @@ function Queue({ d, onChange }: { d: any; onChange: () => void }) {
       {!d.jobs.running.length && !d.jobs.queued.length ? <Empty title="Queue is empty">Nothing is running or waiting.</Empty> : (
         <div className="divide-y divide-line text-[12px]">
           {d.jobs.running.map((j: any) => { const e = etaFor(j.id); return (
-            <div key={j.id} className="flex items-center gap-2 px-4 py-2"><Badge tone="info">running</Badge><span className="w-20">{j.kind}</span><span className="text-ink-3 w-20">{j.storyId}</span>
-              <span className="flex-1 text-ink-2">{dur(e?.elapsedSec)} elapsed · {e?.remainingSec == null ? 'no history yet' : `~${dur(e.remainingSec)} left (${e.confidence} confidence)`}</span>
+            <div key={j.id} className="flex items-center gap-2 px-4 py-2"><Badge tone="info">running</Badge><span className="w-20">{j.kind}</span><StoryLink j={j} />
+              <span className="w-56 text-ink-2">{dur(e?.elapsedSec)} elapsed · {e?.remainingSec == null ? 'no history yet' : `~${dur(e.remainingSec)} left (${e.confidence} confidence)`}</span>
               <ActionButton size="sm" variant="ghost" action={() => act(j.id, 'cancel')} onDone={onChange}>Cancel</ActionButton></div>); })}
           {d.jobs.queued.map((j: any) => (
-            <div key={j.id} className="flex items-center gap-2 px-4 py-2"><Badge tone="muted">queued</Badge><span className="w-20">{j.kind}</span><span className="text-ink-3 w-20">{j.storyId}</span><span className="flex-1 text-ink-3">priority {j.priority}{d.gate.held[j.class] ? ` · waiting: ${d.gate.held[j.class]}` : ''}</span>
+            <div key={j.id} className="flex items-center gap-2 px-4 py-2"><Badge tone="muted">queued</Badge><span className="w-20">{j.kind}</span><StoryLink j={j} /><span className="w-56 text-ink-3">priority {j.priority}{d.gate.held[j.class] ? ` · waiting: ${d.gate.held[j.class]}` : ''}</span>
               <ActionButton size="sm" variant="ghost" action={() => act(j.id, 'priority', { priority: j.priority + 1 })} onDone={onChange}>↑</ActionButton>
               <ActionButton size="sm" variant="ghost" action={() => act(j.id, 'priority', { priority: j.priority - 1 })} onDone={onChange}>↓</ActionButton>
               <ActionButton size="sm" variant="ghost" action={() => act(j.id, 'pause')} onDone={onChange}>Pause</ActionButton></div>))}

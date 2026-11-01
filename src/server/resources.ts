@@ -5,7 +5,7 @@
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { statfsSync } from 'node:fs';
-import { jobs, DATA_DIR, MEDIA_DIR, Job } from './db';
+import { jobs, docs, DATA_DIR, MEDIA_DIR, Job } from './db';
 import { getSettings } from './settings';
 
 export const CLASSES = { render: ['render'], narration: ['voice'], qc: ['qc'], light: ['discover', 'research', 'script', 'package', 'footage', 'publish'] } as const;
@@ -77,11 +77,11 @@ export function admissible(running: { kind: string }[], m: { availableGb: number
 }
 
 /** The daily render cap (cloud.maxRendersPerDay) counted over renders started today (UTC). */
-export function renderCapReached() {
+export function rendersToday() {
   const today = new Date().toISOString().slice(0, 10);
-  const n = jobs.list({ limit: 300 }).filter(j => j.kind === 'render' && (j.status === 'done' || j.status === 'running') && (j.started_at || '').startsWith(today)).length;
-  return n >= getSettings().cloud.maxRendersPerDay;
+  return jobs.list({ limit: 500 }).filter(j => j.kind === 'render' && (j.status === 'done' || j.status === 'running') && (j.started_at || '').startsWith(today)).length;
 }
+export const renderCapReached = () => rendersToday() >= getSettings().cloud.maxRendersPerDay;
 
 /** Median duration per kind from finished jobs (real history), with sample count and a confidence label. */
 export function history(limit = 400) {
@@ -104,6 +104,7 @@ export function eta(running: Job[], queued: Job[], p = policy(), h = history()) 
   return { running: runningEta, queuedCount: queued.length, batchRemainingSec: Math.round(batchSec), batchDoneAt: new Date(now + batchSec * 1000).toISOString(), unknownKinds: unknown, note: unknown ? `${unknown} queued job(s) have no history yet and are not included` : null };
 }
 
+const titleOf = (id: string) => id === '_system' ? 'Discovery' : docs.get('story', id)?.title || id;
 const samples: { at: string; cpu: number | null; memAvailGb: number; pressure: string; running: number; queued: number }[] = [];
 export function snapshot() {
   const m = memory(), d = disk(), running = jobs.list({ status: 'running', limit: 100 }), queued = jobs.list({ status: 'queued', limit: 1000 });
@@ -114,7 +115,7 @@ export function snapshot() {
   if (renderCapReached()) { gate.held.render = `daily render cap of ${getSettings().cloud.maxRendersPerDay} reached — resumes 00:00 UTC`; gate.allowed = gate.allowed.filter(k => k !== 'render'); }
   return {
     at: new Date().toISOString(), cpu: { percent: cpu, cores: os.cpus().length, model: os.cpus()[0]?.model, load1: +os.loadavg()[0].toFixed(2) }, memory: m, process: processTree(), disk: d, policy: p,
-    gate, jobs: { running: running.map(j => ({ id: j.id, kind: j.kind, class: classOf(j.kind), storyId: j.story_id, startedAt: (j as any).started_at, progress: j.progress, priority: (j as any).priority ?? 0 })), queued: queued.slice(0, 50).map(j => ({ id: j.id, kind: j.kind, class: classOf(j.kind), storyId: j.story_id, priority: (j as any).priority ?? 0, createdAt: j.created_at })), queuedCount: queued.length, paused: jobs.list({ status: 'paused', limit: 100 }).length, failed24h: jobs.list({ status: 'failed', limit: 300 }).filter(j => Date.parse((j as any).finished_at || j.created_at) > Date.now() - 864e5).length },
+    gate, jobs: { running: running.map(j => ({ id: j.id, kind: j.kind, class: classOf(j.kind), storyId: j.story_id, title: titleOf(j.story_id), startedAt: (j as any).started_at, progress: j.progress, priority: (j as any).priority ?? 0 })), queued: queued.slice(0, 50).map(j => ({ id: j.id, kind: j.kind, class: classOf(j.kind), storyId: j.story_id, title: titleOf(j.story_id), priority: (j as any).priority ?? 0, createdAt: j.created_at })), queuedCount: queued.length, paused: jobs.list({ status: 'paused', limit: 100 }).length, failed24h: jobs.list({ status: 'failed', limit: 300 }).filter(j => Date.parse((j as any).finished_at || j.created_at) > Date.now() - 864e5).length },
     eta: eta(running, queued, p), history: history(), samples: samples.slice(-120), gpu: { note: 'Apple GPU utilisation is not exposed to apps without elevated privileges; hardware video encoding (VideoToolbox) availability is shown instead.' },
   };
 }

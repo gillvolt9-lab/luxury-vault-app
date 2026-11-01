@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, useApi, fmt } from '@/lib/api';
 import { Card, Badge, Button, Field, Segmented, Toggle, Notice, useToast, ActionButton } from '@/components/ui';
 
@@ -26,7 +26,12 @@ export function CloudPanel({ onChange }: { onChange: () => void }) {
             <div className="label">Kill switches</div>
             <div className="flex items-center justify-between text-[12.5px]"><span>Pause all workers <span className="block text-[11px] text-ink-3">Queued jobs wait; nothing is lost or retried</span></span><Toggle checked={d.workersPaused} onChange={v => api('/api/cloud/controls', { body: { workersPaused: v } }).then(() => { toast(v ? 'Workers paused' : 'Workers resumed', 'success'); q.reload(); onChange(); })} /></div>
             <div className="flex items-center justify-between text-[12.5px]"><span>Block paid AI providers <span className="block text-[11px] text-ink-3">Stops every OpenAI / Gemini / NVIDIA call immediately</span></span><Toggle checked={d.externalAiKill} onChange={v => api('/api/cloud/controls', { body: { externalAiKill: v } }).then(() => { toast(v ? 'Paid AI blocked' : 'Paid AI allowed', 'success'); q.reload(); onChange(); })} /></div>
-            <Field label="Max renders per day (cost cap)"><select className="input w-28" value={d.maxRendersPerDay} onChange={e => save({ maxRendersPerDay: +e.target.value })}>{[1, 2, 3, 4, 6, 8, 12, 20].map(x => <option key={x}>{x}</option>)}</select></Field>
+            <Field label="Max renders per day (cost cap)" hint={`${d.rendersToday ?? 0} used today (resets 00:00 UTC) · 1–100`}>
+              <div className="flex items-center gap-1.5">
+                <NumberCommit value={d.maxRendersPerDay} min={1} max={100} onCommit={v => save({ maxRendersPerDay: v })} />
+                {[20, 50, 100].map(x => <Button key={x} size="sm" variant={d.maxRendersPerDay === x ? 'primary' : 'ghost'} onClick={() => save({ maxRendersPerDay: x })}>{x}</Button>)}
+              </div>
+            </Field>
           </div>
         </div>
         <div className="space-y-3">
@@ -59,6 +64,14 @@ export function CloudPanel({ onChange }: { onChange: () => void }) {
       {c.mode === 'hybrid' && !d.coordinatorTest?.ok && <div className="mt-3"><Notice tone="warn">Hybrid mode is selected but the coordinator has not passed a connectivity test — this Mac is not doing any cloud work yet.</Notice></div>}
     </Card>
   );
+}
+
+/** Number field that saves on Enter or blur, refusing values outside min–max with a clear message. */
+export function NumberCommit({ value, min, max, onCommit }: { value: number; min: number; max: number; onCommit: (v: number) => void }) {
+  const [v, setV] = useState(String(value)); const toast = useToast();
+  useEffect(() => setV(String(value)), [value]); // a preset or another window changed it
+  const commit = () => { const n = Number(v); if (!Number.isInteger(n) || n < min || n > max) { toast(`Enter a whole number from ${min} to ${max}`, 'error'); setV(String(value)); return; } if (n !== value) onCommit(n); };
+  return <input className="input w-20 tabular" type="number" min={min} max={max} value={v} onChange={e => setV(e.target.value)} onBlur={commit} onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} aria-label={`Value from ${min} to ${max}`} />;
 }
 
 function CommitInput({ value, placeholder, onCommit }: { value: string; placeholder?: string; onCommit: (v: string) => void }) {

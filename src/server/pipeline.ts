@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, statSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError } from './db';
+import { docs, events, MEDIA_DIR, uid, Doc, Job, jobs, JobError, kv } from './db';
 import { getSettings } from './settings';
 import { llmJson, provenance, visionJson, modelFor, Provider } from './llm';
 import { newsSearch, fetchArticleText, wikipedia, commonsSearch, commonsFamily, rightsForLicense, licenseTerms, pexelsVideos, youtubeSearch, download, wikipediaFullText } from './sources';
@@ -115,16 +115,23 @@ export async function topUpLongform(ask = llmJson, probe = footageProbe) {
   return added;
 }
 
+// Discovery angles, rotated per run with a 7-day window: the plain topic query returns the same headlines every time
+// (measured: 3 new ideas across 8 topics) while three rotated angles found 208.
+export const DISCOVER_ANGLES = ['unveiled', 'launch', 'record', 'auction', 'first look', 'limited edition', 'new', 'inside'];
+export const discoverQueries = (topic: string, round: number) => [0, 1].map(k => `${topic} ${DISCOVER_ANGLES[(round * 2 + k) % DISCOVER_ANGLES.length]} when:7d`);
 export async function discover(report: Report) {
   const s = getSettings();
   const all = docs.list('story');
   const recent = all.slice(0, 20).map(x => x.category);
   let created = 0, dupes = 0;
   const offBrand: string[] = [];
+  const round = kv.get('discover_round', 0 as number); kv.set('discover_round', round + 1);
   for (const [i, topic] of s.goals.topics.entries()) {
     report((i / s.goals.topics.length) * 100, `Scanning “${topic}”`);
     let items: Awaited<ReturnType<typeof newsSearch>> = [];
-    try { items = await newsSearch(topic, 12); } catch (e: any) { events.log('warn', 'discover', `News feed failed for ${topic}: ${e.message}`); continue; }
+    for (const q of discoverQueries(topic, round)) {
+      try { items.push(...await newsSearch(q, 12)); } catch (e: any) { events.log('warn', 'discover', `News feed failed for “${q}”: ${e.message}`); }
+    }
     for (const it of items) {
       if (OFF_BRAND.test(it.title)) { offBrand.push(it.title); continue; }
       const cluster = all.find(x => jaccard(x.title, it.title) >= 0.45 || x.source?.url === it.url);

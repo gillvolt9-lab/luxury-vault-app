@@ -106,3 +106,11 @@ test('every provider cooling down is a wait, not a failure: the job retries when
   assert.equal(after.attempts, 0, 'waiting does not use up an attempt'); assert.equal(after.not_before, until);
   jobs.cancel(j.id);
 });
+
+test('discovery rotates its search angles each run and stays within the past week', async () => {
+  const { discoverQueries, DISCOVER_ANGLES } = await import('../src/server/pipeline');
+  const runs = [0, 1, 2, 3].map(r => discoverQueries('supercars', r));
+  assert.ok(runs.flat().every(q => q.startsWith('supercars ') && q.endsWith(' when:7d')));
+  assert.equal(new Set(runs.flat()).size, DISCOVER_ANGLES.length, 'four runs cover every angle once');
+  assert.deepEqual(discoverQueries('supercars', 4), runs[0], 'then it starts over');
+});
