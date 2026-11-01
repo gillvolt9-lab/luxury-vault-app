@@ -86,7 +86,8 @@ export function redact(s: string) {
 /** Error classes drive retry policy: only transient errors are retried. */
 export type ErrorClass = 'transient' | 'permanent' | 'auth' | 'rights' | 'quality';
 export class JobError extends Error {
-  constructor(message: string, public errorClass: ErrorClass) { super(message); }
+  /** retryAt: the earliest moment a retry can succeed (e.g. when a provider's rate-limit cooldown ends). */
+  constructor(message: string, public errorClass: ErrorClass, public retryAt?: string) { super(message); }
 }
 export function classify(e: any): ErrorClass {
   if (e instanceof JobError) return e.errorClass;
@@ -186,9 +187,15 @@ export const jobs = {
     return sql.prepare(`UPDATE jobs SET status='queued', worker=NULL, lease_until=NULL, error='recovered after restart' WHERE status='running' AND worker=?`).run(worker).changes as number;
   },
   /** Fail; only transient errors are requeued (exponential backoff) while attempts remain. */
-  fail(id: string, error: string, errorClass: ErrorClass = 'transient', worker?: string) {
+  fail(id: string, error: string, errorClass: ErrorClass = 'transient', worker?: string, retryAt?: string) {
     const j = this.get(id); if (!j || j.status !== 'running' || (worker && j.worker !== worker)) return null;
     const msg = redact(error).slice(0, 2000);
+    // Waiting out a known cooldown is not a failed attempt: requeue for that moment and give the attempt back.
+    // ponytail: unbounded in count, but every wait is a real cooldown (≥60 s) with no calls made; visible in the queue.
+    if (errorClass === 'transient' && retryAt && Date.parse(retryAt) > Date.now()) {
+      sql.prepare(`UPDATE jobs SET status='queued', worker=NULL, error=?, error_class=?, not_before=?, lease_until=NULL, attempts=MAX(0, attempts-1) WHERE id=?`).run(msg, errorClass, retryAt, id);
+      return 'requeued';
+    }
     if (errorClass === 'transient' && j.attempts < j.max_attempts) {
       const backoff = new Date(Date.now() + 30_000 * 2 ** (j.attempts - 1)).toISOString();
       sql.prepare(`UPDATE jobs SET status='queued', worker=NULL, error=?, error_class=?, not_before=?, lease_until=NULL WHERE id=?`).run(msg, errorClass, backoff, id);

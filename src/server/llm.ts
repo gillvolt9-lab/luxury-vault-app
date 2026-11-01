@@ -162,7 +162,10 @@ export async function llm(prompt: string, opts: CallOpts = {}): Promise<string> 
   if (!plan.chain.length) {
     const msg = `No eligible AI provider for ${task} — ${routeNote}`;
     docs.put('spend', { storyId: opts.storyId, provider: 'none', model: null, task, usd: 0, tokens: 0, ok: false, error: msg, route: plan.decisions });
-    throw new JobError(msg, 'permanent'); // the job is kept and the story blocked with this reason; the owner is notified
+    // Only cooling down (rate limits, a burst of failures): wait for the first provider to come back — not a failure.
+    const back = plan.decisions.map(d => cooldown(d.provider)).filter((c, i) => c && plan.decisions[i].reason === c.reason).map(c => c.until).sort()[0];
+    if (back) throw new JobError(`${msg} — retrying when the first cooldown ends (${back})`, 'transient', back);
+    throw new JobError(msg, 'permanent'); // a configuration problem: the story is blocked with this reason; the owner is notified
   }
   const errors: string[] = [];
   for (const p of plan.chain) {

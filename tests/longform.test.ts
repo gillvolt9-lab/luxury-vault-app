@@ -113,3 +113,23 @@ test('ordinal words verify figures ("fifteenth anniversary" supports "15th"); fi
   assert.deepEqual(numbersIn('the first time, a second later, the third egg'), ['3']);
   assert.deepEqual(numbersIn('a month of growth with fourth place'), ['4'], 'month/growth are not ordinals');
 });
+
+test('long-form ideas are topped up only with subjects Commons can illustrate (≥6 pictures), never duplicates', async () => {
+  const { topUpLongform } = await import('../src/server/pipeline');
+  updateSettings({ runner: { longformSlots: ['07:30'] } } as any); // want 2 ideas
+  for (const s of docs.list('story').filter(x => x.format === 'longform' && x.status === 'idea')) docs.put('story', { id: s.id, status: 'archived' });
+  docs.put('story', { status: 'published', format: 'longform', title: 'The Fabergé Imperial Eggs' });
+  const ideas = [
+    { title: 'The Fabergé Imperial Eggs', subject: 'Fabergé egg', angle: 'dup', category: 'Jewelry' },
+    { title: 'Inside the Patek Philippe Calibre 89', subject: 'Calibre 89', angle: 'a', category: 'Watches' },
+    { title: 'A Watch Nobody Photographed', subject: 'Obscure Watch', angle: 'b', category: 'Watches' },
+    { title: 'The Rolls-Royce Boat Tail', subject: 'Rolls-Royce Boat Tail', angle: 'c', category: 'Automotive' },
+    { title: 'The Bugatti La Voiture Noire', subject: 'Bugatti La Voiture Noire', angle: 'd', category: 'Automotive' },
+  ];
+  const added = await topUpLongform(async () => ({ ideas }) as any, async (s: string) => ({ usable: s === 'Obscure Watch' ? 2 : 9, library: 0, commons: 9, searched: true }));
+  assert.equal(added, 2, 'stops at two per long-form slot');
+  const made = docs.list('story').filter(x => x.format === 'longform' && x.status === 'idea').map(x => x.title).sort();
+  assert.deepEqual(made, ['Inside the Patek Philippe Calibre 89', 'The Rolls-Royce Boat Tail']);
+  assert.equal(await topUpLongform(async () => { throw new Error('should not ask'); }, async () => ({ usable: 9 }) as any), 0, 'full: no AI call');
+  updateSettings({ runner: { longformSlots: [] } } as any);
+});

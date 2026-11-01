@@ -277,7 +277,7 @@ async function runJobInner(job: Job, worker: string) {
     }
   } catch (e: any) {
     const cls = e.fatal ? 'permanent' : classify(e);
-    const outcome = jobs.fail(job.id, e.message, cls, worker);
+    const outcome = jobs.fail(job.id, e.message, cls, worker, e.retryAt);
     const sid = job.story_id === '_system' ? undefined : job.story_id;
     events.log(outcome === 'requeued' ? 'warn' : 'error', job.kind, `${label} ${outcome === 'requeued' ? 'will retry' : 'failed'} [${cls}]: ${e.message}`, sid);
     if (outcome === 'failed') {

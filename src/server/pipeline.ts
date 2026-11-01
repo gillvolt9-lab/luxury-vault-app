@@ -89,6 +89,32 @@ const profileFor = (format: string) => format === 'landscape' ? { name: 'landsca
 // ---------------------------------------------------------------- discovery
 // Off-brand for a luxury channel: crime, punishment, violence, sexual content and deaths. Business disputes stay in.
 export const OFF_BRAND = /\b(heist|robbery|robbed|stolen|theft|thie(f|ves)|burglar\w*|arrest(ed)?|charged with|convicted|sentenced|prison|jail(ed)?|murder\w*|kill(ed|ing)|shooting|stabb\w*|assault\w*|rape\w*|sex(ual)? (trafficking|abuse|assault)|trafficking|abuse|died|dies|death|dead|funeral|overdose)\b/i;
+/** Long-form ideas don't come from news: propose iconic, well-documented subjects and keep only those Commons can
+ *  illustrate for 8–10 minutes (≥6 sharp, cleared, exact pictures). Tops up to two ideas per daily long-form slot. */
+export async function topUpLongform(ask = llmJson, probe = footageProbe) {
+  const s = getSettings(), want = 2 * ((s.runner as any).longformSlots?.length || 0);
+  const all = docs.list('story'), have = all.filter(x => x.format === 'longform' && x.status === 'idea' && !x.rejected).length;
+  if (have >= want) return 0;
+  const avoid = all.filter(x => x.format === 'longform').map(x => x.title).slice(0, 40);
+  const r = await ask<{ ideas: { title: string; subject: string; angle: string; category: string }[] }>(
+    `You plan 8–10 minute documentaries for the luxury channel "${s.brand.channelName}" (topics: ${s.goals.topics.join(', ')}).\n` +
+    `Propose ${Math.min(8, (want - have) * 2)} evergreen subjects: each one specific, iconic and well documented (it has its own Wikipedia article), with a real story — history, makers, records, provenance. No news, no listicles, no people's private lives.\n` +
+    `Avoid these existing titles: ${avoid.join(' | ') || 'none'}.\n` +
+    `Return JSON {"ideas":[{"title": a compelling documentary title, "subject": the exact subject name as Wikipedia titles it, "angle": one sentence, "category": one of Watches, Automotive, Travel, Yachts, Jewelry, Fashion, Real Estate, Lifestyle}]}`,
+    { task: 'research' });
+  const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const seen = new Set(all.map(x => norm(x.title)));
+  let added = 0;
+  for (const i of (r?.ideas || []).filter(i => i?.title && i?.subject)) {
+    if (have + added >= want || seen.has(norm(i.title)) || OFF_BRAND.test(i.title)) continue;
+    const p = await probe(i.subject);
+    if (p.usable < 6) { events.log('info', 'discover', `Long-form idea skipped — only ${p.usable} usable pictures of “${i.subject}”`); continue; }
+    docs.put('story', { status: 'idea', format: 'longform', title: i.title.slice(0, 140), angle: i.angle, category: i.category || 'Lifestyle', topicSubject: i.subject, score: 70, evergreen: true, origin: 'longform-discovery', footageProbe: p });
+    seen.add(norm(i.title)); added++;
+  }
+  return added;
+}
+
 export async function discover(report: Report) {
   const s = getSettings();
   const all = docs.list('story');
@@ -109,7 +135,8 @@ export async function discover(report: Report) {
       all.unshift(doc); created++;
     }
   }
-  events.log('success', 'discover', `Discovery added ${created} ideas (${dupes} duplicates clustered${offBrand.length ? `, ${offBrand.length} off-brand skipped, e.g. “${offBrand[0].slice(0, 80)}”` : ''})`);
+  const longform = (s.runner as any).longformSlots?.length ? await topUpLongform().catch(e => { events.log('warn', 'discover', `Long-form ideas: ${e.message}`); return 0; }) : 0;
+  events.log('success', 'discover', `Discovery added ${created} ideas${longform ? ` + ${longform} long-form` : ''} (${dupes} duplicates clustered${offBrand.length ? `, ${offBrand.length} off-brand skipped, e.g. “${offBrand[0].slice(0, 80)}”` : ''})`);
   return { created, dupes, offBrand: offBrand.length };
 }
 
@@ -122,6 +149,7 @@ export async function research(story: Doc, report: Report) {
   report(5, 'Locating subject');
   const plan = await llmJson<{ entity: string; queries: string[]; angle: string }>(
     `Story headline: "${story.title}".\nReturn JSON {"entity": the single most specific luxury subject (brand+model/place), "queries": ${long ? 4 : 2} short web search queries to research it, "angle": one-sentence story angle for a ${long ? '8-10 minute documentary-style YouTube video' : '45-second luxury short'}}.`, { storyId: story.id, temperature: 0.2, task: 'research' });
+  if (story.topicSubject) plan.entity = story.topicSubject; // long-form ideas name their exact subject up front
   const sources: any[] = [];
   if (story.source?.url) {
     report(15, 'Reading original article');

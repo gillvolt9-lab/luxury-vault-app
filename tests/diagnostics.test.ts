@@ -87,3 +87,22 @@ test('discovery screens out off-brand stories (crime, court, violence, deaths) b
   for (const t of ['Rotoris raises $7.36M Series A to sell Indian luxury watches abroad', 'McLaren Confirms the Successor to the 750S', 'Hermès wins trademark case over MetaBirkins', 'Bentley opens its Dream Factory'])
     assert.ok(!OFF_BRAND.test(t), t);
 });
+
+test('every provider cooling down is a wait, not a failure: the job retries when the first cooldown ends, attempt refunded', async () => {
+  const { llm } = await import('../src/server/llm');
+  const { kv, JobError } = await import('../src/server/db');
+  const prev = getSettings().llm as any;
+  updateSettings({ llm: { routing: { ...prev.routing, research: { primary: 'ollama', fallbacks: [] } }, fallback: false } } as any);
+  const until = new Date(Date.now() + 120_000).toISOString();
+  kv.set('provider_cooldown_ollama', { until, reason: 'Rate limited (429) — cooling down 120s' });
+  try {
+    await assert.rejects(llm('hello', { task: 'research' }), (e: any) => e instanceof JobError && e.errorClass === 'transient' && e.retryAt === until);
+  } finally { kv.set('provider_cooldown_ollama', null); updateSettings({ llm: { routing: prev.routing, fallback: prev.fallback } } as any); }
+  const st = docs.put('story', { status: 'in_production', title: 'Cooldown wait' });
+  jobs.enqueue(st.id, 'script', { maxAttempts: 2, priority: 10 });
+  const j = jobs.claim('w', ['script'], 'local')!;
+  assert.equal(jobs.fail(j.id, 'No eligible AI provider — cooling down', 'transient', 'w', until), 'requeued');
+  const after = jobs.get(j.id)!;
+  assert.equal(after.attempts, 0, 'waiting does not use up an attempt'); assert.equal(after.not_before, until);
+  jobs.cancel(j.id);
+});
