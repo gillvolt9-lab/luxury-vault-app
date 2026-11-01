@@ -55,7 +55,7 @@ export function recoverBlocked() {
   const actions: string[] = [];
   for (const st of docs.list('story').filter(s => s.status === 'blocked' && s.slot && s.blockedStage !== 'publish' && !s.publication)) {
     if (jobs.list({ storyId: st.id }).some(j => j.status === 'queued' || j.status === 'running')) continue;
-    if (!st.autoRetried) {
+    if (!st.autoRetried && !/Can't be illustrated/.test(st.blockedReason || '')) {
       // Re-run the stage that blocked. Without one recorded: a QC block is almost always footage; otherwise the first
       // stage missing its output (re-running footage for a story with no script only burned retries).
       const stage = STAGES.includes(st.blockedStage) && st.blockedStage !== 'publish' ? st.blockedStage : st.qc?.length ? 'footage' : nextStage(st) || 'footage';

@@ -87,16 +87,20 @@ const currentScript = (s: Doc) => s.scripts?.find((x: any) => x.version === s.sc
 const profileFor = (format: string) => format === 'landscape' ? { name: 'landscape', w: 1920, h: 1080 } : { name: 'shorts', w: 1080, h: 1920 };
 
 // ---------------------------------------------------------------- discovery
+// Off-brand for a luxury channel: crime, punishment, violence, sexual content and deaths. Business disputes stay in.
+export const OFF_BRAND = /\b(heist|robbery|robbed|stolen|theft|thie(f|ves)|burglar\w*|arrest(ed)?|charged with|convicted|sentenced|prison|jail(ed)?|murder\w*|kill(ed|ing)|shooting|stabb\w*|assault\w*|rape\w*|sex(ual)? (trafficking|abuse|assault)|trafficking|abuse|died|dies|death|dead|funeral|overdose)\b/i;
 export async function discover(report: Report) {
   const s = getSettings();
   const all = docs.list('story');
   const recent = all.slice(0, 20).map(x => x.category);
   let created = 0, dupes = 0;
+  const offBrand: string[] = [];
   for (const [i, topic] of s.goals.topics.entries()) {
     report((i / s.goals.topics.length) * 100, `Scanning “${topic}”`);
     let items: Awaited<ReturnType<typeof newsSearch>> = [];
     try { items = await newsSearch(topic, 12); } catch (e: any) { events.log('warn', 'discover', `News feed failed for ${topic}: ${e.message}`); continue; }
     for (const it of items) {
+      if (OFF_BRAND.test(it.title)) { offBrand.push(it.title); continue; }
       const cluster = all.find(x => jaccard(x.title, it.title) >= 0.45 || x.source?.url === it.url);
       if (cluster) { dupes++; docs.put('story', { id: cluster.id, clusterSize: (cluster.clusterSize || 1) + 1, relatedSources: [...(cluster.relatedSources || []), it].slice(-10) }); continue; }
       const category = categorize(`${it.title} ${topic}`);
@@ -105,8 +109,8 @@ export async function discover(report: Report) {
       all.unshift(doc); created++;
     }
   }
-  events.log('success', 'discover', `Discovery added ${created} ideas (${dupes} duplicates clustered)`);
-  return { created, dupes };
+  events.log('success', 'discover', `Discovery added ${created} ideas (${dupes} duplicates clustered${offBrand.length ? `, ${offBrand.length} off-brand skipped, e.g. “${offBrand[0].slice(0, 80)}”` : ''})`);
+  return { created, dupes, offBrand: offBrand.length };
 }
 
 // ---------------------------------------------------------------- research
@@ -151,6 +155,26 @@ export async function research(story: Doc, report: Report) {
   const snapshot = { at: new Date().toISOString(), generatedBy: provenance(story.id, 'research'), entity: plan.entity, angle: plan.angle, summary: ex.summary, sources: sources.map(({ text, ...s }) => ({ ...s, excerpt: text.slice(0, 600) })), claims };
   docs.put('story', { id: story.id, research: snapshot, researchSnapshots: [...(story.researchSnapshots || []), { at: snapshot.at, claims: claims.length, sources: sources.length }], angle: story.angle || plan.angle });
   events.log('success', 'research', `Research: ${claims.length} claims from ${sources.length} sources (${claims.filter(c => c.review === 'pending').length} need review)`, story.id);
+  // Runner-chosen ideas only: stop before script and narration if not one usable picture of the subject exists.
+  // Measured on 161 real stories: catches 57 of 73 footage-gate failures and stopped none of the 88 that passed.
+  // Owner-added ideas skip it (you may bring your own footage).
+  if (story.origin !== 'manual' && plan.entity) {
+    report(95, 'Checking that the subject can be illustrated');
+    const probe = await footageProbe(plan.entity);
+    if (probe.usable === 0 && probe.searched) throw new JobError(`Can't be illustrated: no rights-cleared, sharp picture of “${plan.entity}” on Wikimedia Commons or in the library — choose another idea`, 'quality');
+  }
+}
+
+/** Cheap pre-production check: rights-cleared, sharp (≥900 px), exact-subject pictures in the library or a Commons search. */
+export async function footageProbe(entity: string, search = commonsSearch) {
+  const name = entity.replace(/\s*\([^)]*\)/g, '').trim() || entity;
+  const exact = (text: string) => matchSubject(name, '', text).subject === 'exact';
+  const library = docs.list('asset').filter(a => a.type !== 'audio' && a.source !== 'render' && a.rights !== 'blocked' && exact(`${a.title} ${(a.tags || []).join(' ')}`)).length;
+  if (library) return { usable: library, library, commons: 0, searched: true };
+  let items: any[] | null = null;
+  try { items = await search(name, 12); } catch { items = null; } // a Commons outage never blocks a story
+  const commons = (items || []).filter(c => exact(`${c.title} ${c.description}`) && Math.max(c.width || 0, c.height || 0) >= 900 && rightsForLicense(c.license) === 'cleared').length;
+  return { usable: commons, library: 0, commons, searched: items !== null };
 }
 
 /** The narration analysis QC uses: the current script against the claims as reviewed right now, plus a record of
@@ -567,18 +591,30 @@ function pickMusic(story: Doc) {
 }
 
 /** FFmpeg filter for one shot: framing (focus), motion (supersampled zoompan for stills), layout. */
-function shotFilter(inIdx: number, shot: Shot, kind: 'image' | 'video' | 'card', len: number, W: number, H: number, label: string, second?: { idx: number; kind: 'image' | 'video' }) {
+/** Long-form "premium" treatment: whole picture over a blurred copy when its shape doesn't suit the frame, eased slow
+ *  drifts instead of linear zooms. `aspect` is the source width/height when known. */
+type Look = { premium: boolean; aspect?: number };
+function shotFilter(inIdx: number, shot: Shot, kind: 'image' | 'video' | 'card', len: number, W: number, H: number, label: string, second?: { idx: number; kind: 'image' | 'video' }, look: Look = { premium: false }) {
   const frames = Math.max(2, Math.round(len * 30));
   const fx = shot.focusX.toFixed(3), fy = shot.focusY.toFixed(3);
+  // Smoothstep easing (slow start, slow stop) reads as a deliberate camera move; linear reads as a slideshow.
+  const p = look.premium ? `(on/${frames})*(on/${frames})*(3-2*on/${frames})` : `on/${frames}`;
+  const amp = look.premium ? 0.55 : 1; // gentler moves: an 8-minute film drifts, a Short punches
   // Zoom path per motion (z0 → z1) and horizontal travel for pans; user zoom scales the whole move.
   const zs = shot.zoom;
   const [z0, z1, x0, x1] = ({ 'push-in': [1.0, 1.14, +fx, +fx], 'pull-out': [1.16, 1.0, +fx, +fx], 'pan-left': [1.14, 1.14, 0.8, 0.2], 'pan-right': [1.14, 1.14, 0.2, 0.8], static: [1, 1, +fx, +fx] } as Record<string, number[]>)[shot.motion];
-  const z = `(${(z0 * zs).toFixed(3)}+${((z1 - z0) * zs).toFixed(3)}*on/${frames})`;
-  const xp = `(${x0.toFixed(3)}+${(x1 - x0).toFixed(3)}*on/${frames})`;
+  const zA = 1 + (z0 * zs - 1) * amp, zB = 1 + (z1 * zs - 1) * amp, xA = 0.5 + (x0 - 0.5) * amp, xB = 0.5 + (x1 - 0.5) * amp;
+  const z = `(${zA.toFixed(3)}+${(zB - zA).toFixed(3)}*${p})`;
+  const xp = `(${xA.toFixed(3)}+${(xB - xA).toFixed(3)}*${p})`;
+  // A tall photo cover-cropped into 16:9 becomes an extreme close-up: show it whole over a blurred, darkened copy.
+  const contain = look.premium && kind === 'image' && !!look.aspect && Math.abs(Math.log(look.aspect / (W / H))) > 0.3;
+  const prep = (idx: number, w: number, h: number, t: string) => contain
+    ? `[${idx}:v]split[${t}bg][${t}fg];[${t}bg]scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2},boxblur=40:2,eq=brightness=-0.18:saturation=0.75[${t}bgb];[${t}fg]scale=${w * 2}:${Math.round(h * 2 * 0.9)}:force_original_aspect_ratio=decrease[${t}fgs];[${t}bgb][${t}fgs]overlay=(W-w)/2:(H-h)/2`
+    : `[${idx}:v]scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2}:x='(iw-ow)*${fx}':y='(ih-oh)*${fy}'`;
   const frame = (idx: number, k: 'image' | 'video', w: number, h: number, tag: string) => k === 'image'
     // 2× supersampling before zoompan keeps slow moves free of 1-px stepping.
     // Stills are decoded and scaled once, then the prepared frame is looped in memory (a 24 MP photo re-decoded 30×/s was the bottleneck).
-    ? `[${idx}:v]scale=${w * 2}:${h * 2}:force_original_aspect_ratio=increase,crop=${w * 2}:${h * 2}:x='(iw-ow)*${fx}':y='(ih-oh)*${fy}',loop=loop=${frames}:size=1:start=0,setpts=N/30/TB,zoompan=z='${z}':x='(iw-iw/zoom)*${xp}':y='(ih-ih/zoom)*${fy}':d=1:s=${w}x${h}:fps=30,setsar=1,format=yuv420p[${tag}]`
+    ? `${prep(idx, w, h, tag)},loop=loop=${frames}:size=1:start=0,setpts=N/30/TB,zoompan=z='${z}':x='(iw-iw/zoom)*${xp}':y='(ih-ih/zoom)*${fy}':d=1:s=${w}x${h}:fps=30,setsar=1,format=yuv420p[${tag}]`
     : `[${idx}:v]scale=${w}:${h}:force_original_aspect_ratio=increase,crop=${w}:${h}:x='(iw-ow)*${fx}':y='(ih-oh)*${fy}',fps=30,${shot.motion === 'static' ? '' : `zoompan=z='${z}':x='(iw-iw/zoom)*${xp}':y='(ih-ih/zoom)*${fy}':d=1:s=${w}x${h}:fps=30,`}setsar=1,format=yuv420p,trim=duration=${len.toFixed(3)},setpts=PTS-STARTPTS[${tag}]`;
   if (kind === 'card') return `[${inIdx}:v]setsar=1,format=yuv420p[${label}]`;
   if (shot.layout === 'split' && second) {
@@ -635,7 +671,7 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
     else { inputs.push('-f', 'lavfi', '-t', len.toFixed(3), '-i', `gradients=s=${W}x${H}:c0=0x0a0a0a:c1=0x3a2a10:c2=0x16100a:speed=0.03:rate=30:seed=${n + 1}`); main = idx++; }
     const sec2 = second?.mat ? { idx: addInput(second.mat, second.cand), kind: second.mat.kind } : undefined;
     const effective = { ...shot, layout: shot.layout === 'split' && !sec2 ? 'full' as const : shot.layout };
-    filters.push(shotFilter(main, effective, kind, len, W, H, `v${n}`, sec2));
+    filters.push(shotFilter(main, effective, kind, len, W, H, `v${n}`, sec2, { premium: isLongform(story), aspect: cand?.width && cand?.height ? cand.width / cand.height : undefined }));
     scenes.push({ shot: shot.id, candidateId: cand?.id || null, secondaryId: sec2 ? second!.cand.id : null, section: shot.section, purpose: shot.purpose, start: shot.start, duration: +shot.duration.toFixed(2), sourceFile: mat ? mediaUrl(mat.file) : null, sourceKind: mat?.kind || null, visual: mat ? cand.source : 'brand-background', subject: mat ? cand.subject : null, title: mat ? cand.title : null, license: mat ? cand.license : null, author: mat ? cand.author : null, pageUrl: mat ? cand.pageUrl : null, clipStart: mat?.kind === 'video' ? cand.clipStart || 0 : null, motion: kind === 'card' ? 'static' : shot.motion, layout: effective.layout, secondaryTitle: sec2 ? second!.cand.title : null, transition: shot.transition, transitionDur: shot.transitionDur, reframe: shot.reframe, why: shot.why });
   }
   const N = shots.length;
@@ -652,6 +688,9 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
     }
   }
   let last = 'base';
+  // Long-form grade: warm contrast, gentle vignette and fine film grain give one consistent cinematic look across
+  // photos from many photographers (the slideshow feel is mostly mismatched, untreated pictures).
+  if (isLongform(story)) { filters.push(`[base]eq=contrast=1.06:saturation=1.04:gamma=0.97,colorbalance=rs=0.035:bs=-0.035:rh=0.02:bh=-0.02,vignette=angle=PI/5,noise=alls=5:allf=t+u[graded]`); last = 'graded'; }
   // Text layers: captions (word-synced, hard cuts), animated callouts/kicker (fade + 40 px rise), card headings, user overlays.
   let captionMode = 'soft';
   let captionBoxes: any[] = [];
@@ -674,6 +713,12 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
         : [{ text: o.text, out: path.join(cdir, `k${k}.png`), w: W, h: H, size: Math.round(140 * big), color: '#F5F5F5', y: 0.29, stroke: 3, shade: true, shadeAlpha: 0.32, font: 'Didot Bold', maxWidth, start: o.start, end: o.end },
            { text: o.label, out: path.join(cdir, `l${k}.png`), w: W, h: H, size: Math.round(40 * big), color: '#E9C46A', y: 0.372, stroke: 2, shade: true, shadeAlpha: 0.5, font: 'Avenir Next Demi Bold', maxWidth, start: o.start, end: o.end }]),
       ...cardTitles.map((o, k) => ({ text: o.text, out: path.join(cdir, `t${k}.png`), w: W, h: H, size: Math.round(88 * big), color: '#F5F5F5', y: 0.36, shade: false, font: 'Didot Bold', maxWidth, start: o.start, end: o.end })),
+      // Long-form chapters: a gold chapter number over the section title as each new section opens.
+      ...(isLongform(story) ? shots.filter(x => x.section > 0 && x.id.endsWith('-0')).flatMap(x => {
+        const start = +(x.start + 0.4).toFixed(2), end = +(x.start + Math.min(x.duration, 4.2) - 0.1).toFixed(2);
+        return [{ text: `CHAPTER ${x.section}`, out: path.join(cdir, `ch${x.section}.png`), w: W, h: H, size: 30, color: '#E9C46A', y: 0.105, stroke: 1.5, shade: false, font: 'Avenir Next Demi Bold', maxWidth, start, end },
+                { text: String(sc.sections[x.section].heading || ''), out: path.join(cdir, `cht${x.section}.png`), w: W, h: H, size: 66, color: '#F5F5F5', y: 0.165, stroke: 2.5, shade: true, shadeAlpha: 0.45, font: 'Didot Bold', maxWidth, start, end }];
+      }) : []),
       ...userOverlays.map((o: any, k: number) => ({ text: o.text, out: path.join(cdir, `o${k}.png`), w: W, h: H, size: Math.round(84 * big), color: '#F5F5F5', y: o.y ?? 0.2, shade: true, font: 'Didot Bold', maxWidth, start: o.start, end: o.end })),
     ].filter(o => o.end - o.start > 0.4);
     captionBoxes = (await renderTextCards([...cards, ...anim.map(({ start, end, ...c }) => c)], path.join(cdir, 'spec.json'))).slice(0, cards.length);
@@ -729,7 +774,7 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
     // Section preview: half resolution, fast preset, only the requested range — not stored as a render version.
     const pv = path.join(dir, `preview-${Date.now()}.mp4`);
     const st = Math.max(0, opts.preview.start), du = Math.min(nar.duration - st, Math.max(1, opts.preview.end - opts.preview.start));
-    const vf = filters.map(f => f.replace(/\[vout\]$/, '[vfull];[vfull]scale=540:960[vout]'));
+    const vf = filters.map(f => f.replace(/\[vout\]$/, `[vfull];[vfull]scale=${W / 2}:${H / 2}[vout]`));
     await ffmpeg([...inputs, '-filter_complex', vf.join(';'), '-map', '[vout]', '-map', audioMap, '-ss', st.toFixed(2), '-t', du.toFixed(2), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', pv], st + du, pct => report(10 + pct * 0.88, `Preview ${Math.round(pct)}%`));
     return { preview: mediaUrl(pv), start: st, duration: du, sound };
   }

@@ -133,7 +133,8 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
       shots.push({
         id, section: i, purpose, start: +t.toFixed(3), duration: +lens[k].toFixed(3), candidateId: pick?.id ?? null, secondaryId, layout, reframe,
         motion, focusX: reframe ? rfx : 0.5, focusY: reframe ? rfy : 0.45, zoom: reframe ? 1.22 : 1, transition, transitionDur, why,
-        callout: k === 0 && figure && i > 0 ? { text: figure, label: String(sec.heading || '').toUpperCase().slice(0, 24) } : i === 0 && k === 0 && entity ? { text: entity.toUpperCase().slice(0, 28), label: '' } : null,
+        // Long-form opens each section with a chapter card, so its figure callout lands on the second shot.
+        callout: k === (long ? 1 : 0) && figure && i > 0 ? { text: figure, label: String(sec.heading || '').toUpperCase().slice(0, 24) } : i === 0 && k === 0 && entity ? { text: entity.toUpperCase().slice(0, 28), label: '' } : null,
         edited: [],
       });
       t += lens[k];

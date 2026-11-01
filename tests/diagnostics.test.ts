@@ -60,3 +60,30 @@ test('duplicate AI calls are measured from logged prompt hashes (evidence for a 
   assert.equal(d.calls - before.calls, 4); assert.equal(d.duplicates - before.duplicates, 2, 'two repeats of aa; failures do not count');
   assert.ok(Math.abs(d.wastedUsd - before.wastedUsd - 0.02) < 1e-9);
 });
+
+test('footage probe: counts sharp, cleared, exact pictures; a Commons outage never blocks a story', async () => {
+  const { footageProbe } = await import('../src/server/pipeline');
+  const pic = (title: string, w = 2000, license = 'CC BY 4.0') => ({ title, description: '', width: w, height: Math.round(w * 0.6), license });
+  assert.equal((await footageProbe('Zorblax Hypercar (2026)', async () => [pic('Zorblax Hypercar front'), pic('Zorblax Hypercar side', 500), pic('Some other car')] as any)).usable, 1, 'only the sharp exact one');
+  assert.deepEqual(await footageProbe('Zorblax Hypercar', async () => [pic('Zorblax logo on a cap')] as any), { usable: 0, library: 0, commons: 0, searched: true });
+  assert.equal((await footageProbe('Zorblax Hypercar', async () => { throw new Error('Commons 503'); })).searched, false);
+  docs.put('asset', { type: 'image', source: 'upload', rights: 'cleared', title: 'Quolith Tourbillon studio shot', tags: [] });
+  assert.equal((await footageProbe('Quolith Tourbillon', async () => [] as any)).library, 1, 'your own library counts first');
+});
+
+test("an unillustratable story is replaced at once — research is not re-run", async () => {
+  const { recoverBlocked } = await import('../src/server/weekplan');
+  updateSettings({ runner: { autoReplaceBlocked: true } } as any);
+  const st = docs.put('story', { status: 'blocked', slot: new Date(Date.now() + 3 * 864e5).toISOString(), title: 'Unillustratable', blockedStage: 'research', blockedReason: "Can't be illustrated: no rights-cleared, sharp picture of “X”" });
+  recoverBlocked();
+  assert.equal(docs.get('story', st.id)!.status, 'archived');
+  assert.equal(jobs.list({ storyId: st.id }).filter(j => j.kind === 'research').length, 0);
+});
+
+test('discovery screens out off-brand stories (crime, court, violence, deaths) but keeps luxury business news', async () => {
+  const { OFF_BRAND } = await import('../src/server/pipeline');
+  for (const t of ['RM1.18mil luxury watch stolen in Tokyo store heist', '3 Alexander brothers each get 30 years in prison for sex trafficking', 'Fashion designer dies at 88'])
+    assert.ok(OFF_BRAND.test(t), t);
+  for (const t of ['Rotoris raises $7.36M Series A to sell Indian luxury watches abroad', 'McLaren Confirms the Successor to the 750S', 'Hermès wins trademark case over MetaBirkins', 'Bentley opens its Dream Factory'])
+    assert.ok(!OFF_BRAND.test(t), t);
+});
