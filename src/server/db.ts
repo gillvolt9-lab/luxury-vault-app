@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS docs (
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL, data TEXT NOT NULL,
   PRIMARY KEY (kind, id));
 CREATE INDEX IF NOT EXISTS docs_story ON docs(kind, story_id);
+CREATE INDEX IF NOT EXISTS docs_kind_status ON docs(kind, status);
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY, story_id TEXT NOT NULL, kind TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
@@ -109,11 +110,18 @@ function row2doc(r: any): Doc {
 }
 
 export const docs = {
-  list(kind: string, storyId?: string): Doc[] {
+  /** Archived stories are skipped unless asked for: they are most of the table (64 MB on a long-running vault) and
+   *  loading them on every runner tick froze the service under disk load. The status filter uses docs_kind_status. */
+  list(kind: string, storyId?: string, opts: { archived?: boolean } = {}): Doc[] {
+    const live = kind === 'story' && !opts.archived ? " AND (status IS NULL OR status < 'archived' OR status > 'archived')" : '';
     const rows = storyId
-      ? sql.prepare('SELECT * FROM docs WHERE kind=? AND story_id=? ORDER BY created_at DESC').all(kind, storyId)
-      : sql.prepare('SELECT * FROM docs WHERE kind=? ORDER BY created_at DESC').all(kind);
+      ? sql.prepare(`SELECT * FROM docs WHERE kind=? AND story_id=?${live} ORDER BY created_at DESC`).all(kind, storyId)
+      : sql.prepare(`SELECT * FROM docs WHERE kind=?${live} ORDER BY created_at DESC`).all(kind);
     return rows.map(row2doc);
+  },
+  /** Every title of a kind (archived included) without parsing documents — for duplicate checks. */
+  titles(kind: string): string[] {
+    return (sql.prepare("SELECT json_extract(data, '$.title') AS t FROM docs WHERE kind=?").all(kind) as any[]).map(r => r.t).filter(Boolean);
   },
   get(kind: string, id: string): Doc | null {
     const r = sql.prepare('SELECT * FROM docs WHERE kind=? AND id=?').get(kind, id);

@@ -174,7 +174,7 @@ export async function tick() {
   const yt = youtubeStatus();
   const live = getSettings().publishing.mode === 'live';
   const since = now.getTime() - 864e5;
-  let uploads24h = docs.list('story').filter(x => x.publication?.videoId && Date.parse(x.publication.uploadedAt) > since).length;
+  let uploads24h = docs.list('story', undefined, { archived: true }).filter(x => x.publication?.videoId && Date.parse(x.publication.uploadedAt) > since).length;
   for (const st of docs.list('story').filter(x => x.status === 'approved' && x.slot && !x.publication).sort((a, b) => Date.parse(a.slot) - Date.parse(b.slot))) {
     if (Date.parse(st.slot) < now.getTime() + 15 * 60_000) continue; // too close to schedule: missed-slot recovery moves it
     if (live && uploads24h >= getSettings().publishing.maxUploadsPerDay) break; // wait for the window, don't fail
@@ -206,7 +206,7 @@ async function publish(story: Doc, report: (p: number, d?: string) => void) {
   }
   // Hard cap on live uploads per rolling 24h: a scheduling bug can never flood the channel.
   const since = Date.now() - 864e5;
-  const recent = docs.list('story').filter(x => x.id !== story.id && x.publication?.videoId && Date.parse(x.publication.uploadedAt) > since).length;
+  const recent = docs.list('story', undefined, { archived: true }).filter(x => x.id !== story.id && x.publication?.videoId && Date.parse(x.publication.uploadedAt) > since).length;
   if (recent >= pubSettings.maxUploadsPerDay) throw new JobError(`Daily upload cap reached (${recent}/${pubSettings.maxUploadsPerDay} in 24h) — not uploading`, 'permanent');
   report(5, 'Starting upload session');
   let session = story.publication?.uploadSession;

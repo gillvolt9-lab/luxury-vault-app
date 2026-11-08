@@ -30,7 +30,7 @@ export async function syncChannel(opts: { force?: boolean } = {}) {
     // Lifetime per-video metrics (channel start → today). Analytics caps video-dimension reports at 200 rows per request.
     const perVideo = await channelReport({ startDate: '2005-02-14', endDate: end, metrics: 'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,likes', dimensions: 'video', sort: '-views', maxResults: 200 });
     const pv = new Map(perVideo.rows.map(r => [r[0], Object.fromEntries(perVideo.columns.map((c: string, i: number) => [c, r[i]]))]));
-    const stories = docs.list('story').filter(s => s.publication?.videoId);
+    const stories = docs.list('story', undefined, { archived: true }).filter(s => s.publication?.videoId);
     for (const v of videos) {
       const a: any = pv.get(v.id) || {};
       const story = stories.find(s => s.publication.videoId === v.id);
@@ -93,7 +93,7 @@ const lengthBucket = (sec: number | null) => sec == null ? 'unknown' : sec < 30 
 /** Group measured results by creative attributes. Groups under 3 videos are reported as insufficient evidence. */
 export function insights() {
   const vids = docs.list('ytvideo').filter(v => v.privacyStatus === 'public');
-  const stories = new Map(docs.list('story').map(s => [s.id, s]));
+  const stories = new Map(docs.list('story', undefined, { archived: true }).map(s => [s.id, s]));
   const attrs = (v: Doc) => {
     const s = v.storyId ? stories.get(v.storyId) : null;
     const sc = s?.scripts?.find((x: any) => x.version === s.scriptVersion);

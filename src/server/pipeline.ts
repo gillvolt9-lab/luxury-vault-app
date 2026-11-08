@@ -109,7 +109,7 @@ export async function topUpIdeas(format: 'short' | 'longform', ask = llmJson, pr
     `Return JSON {"ideas":[{"title": a compelling documentary title, "subject": the exact subject name as Wikipedia titles it, "angle": one sentence, "category": one of Watches, Automotive, Travel, Yachts, Jewelry, Fashion, Real Estate, Lifestyle}]}`,
     { task: 'research' });
   const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const seen = new Set(all.map(x => norm(x.title)));
+  const seen = new Set(docs.titles('story').map(norm)); // archived titles included
   let added = 0;
   for (const i of (r?.ideas || []).filter(i => i?.title && i?.subject)) {
     if (have + added >= want || seen.has(norm(i.title)) || OFF_BRAND.test(i.title)) continue;
@@ -128,7 +128,7 @@ export const discoverQueries = (topic: string, round: number) => [0, 1].map(k =>
 const BROLL: Record<string, string> = { Jewelry: 'gold jewelry macro', Watches: 'watch mechanism macro', Automotive: 'sports car night drive', Yachts: 'yacht ocean aerial', Travel: 'luxury hotel lobby', 'Real Estate': 'luxury mansion interior', Fashion: 'fashion atelier fabric', Lifestyle: 'champagne pour slow motion' };
 export async function discover(report: Report) {
   const s = getSettings();
-  const all = docs.list('story');
+  const all = docs.list('story', undefined, { archived: true }); // archived news must not be rediscovered
   const recent = all.slice(0, 20).map(x => x.category);
   let created = 0, dupes = 0;
   const offBrand: string[] = [];

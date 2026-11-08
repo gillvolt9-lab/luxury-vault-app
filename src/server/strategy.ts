@@ -23,7 +23,7 @@ export function categoryPerformance(all: Doc[]) {
 
 export async function planBatch(opts: { count?: number; useYoutube?: boolean } = {}) {
   const count = Math.min(10, Math.max(1, opts.count ?? 5));
-  const all = docs.list('story');
+  const all = docs.list('story', undefined, { archived: true });
   const ideas = all.filter(s => s.status === 'idea' && !s.rejected);
   const recent = all.filter(s => PRODUCED.has(s.status)).slice(0, 30);
   const perf = categoryPerformance(all);

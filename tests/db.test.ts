@@ -110,3 +110,19 @@ test('backup and scheduled restore (applied by the next process start)', () => {
   assert.ok(!existsSync(path.join(DATA, 'restore-pending')));
   assert.throws(() => scheduleRestore('../../etc/passwd'), /not found/);
 });
+
+test('story lists skip archived stories by default (indexed), on request include them; titles see everything', async () => {
+  const { DATA_DIR } = await import('../src/server/db');
+  const { DatabaseSync } = await import('node:sqlite');
+  const live = docs.put('story', { status: 'idea', title: 'Live list story' });
+  const gone = docs.put('story', { status: 'archived', title: 'Archived list story' });
+  const none = docs.put('story', { title: 'No status story' });
+  const ids = (xs: any[]) => new Set(xs.map(x => x.id));
+  const def = ids(docs.list('story'));
+  assert.ok(def.has(live.id) && def.has(none.id) && !def.has(gone.id));
+  assert.ok(ids(docs.list('story', undefined, { archived: true })).has(gone.id));
+  assert.ok(docs.titles('story').includes('Archived list story'));
+  const plan = new DatabaseSync(path.join(DATA_DIR, 'vault.db'), { readOnly: true })
+    .prepare("EXPLAIN QUERY PLAN SELECT * FROM docs WHERE kind='story' AND (status IS NULL OR status < 'archived' OR status > 'archived')").all().map((r: any) => r.detail).join(' | ');
+  assert.match(plan, /docs_kind_status/, plan);
+});

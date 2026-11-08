@@ -220,8 +220,8 @@ app.post('/api/runner/:action', h(async req => {
 
 // ---------------------------------------------------------------- stories
 app.get('/api/stories', h(req => {
-  let list = docs.list('story');
   const { status, q, category, full } = req.query as any;
+  let list = docs.list('story', undefined, { archived: String(status || '').split(',').includes('archived') });
   if (status) list = list.filter(x => String(status).split(',').includes(x.status));
   if (category) list = list.filter(x => x.category === category);
   if (q) { const t = String(q).toLowerCase().split(/\s+/).filter(Boolean); list = list.filter(x => t.every(w => `${x.title} ${x.package?.title || ''} ${x.category} ${x.topic || ''}`.toLowerCase().includes(w))); }
@@ -591,7 +591,7 @@ app.post('/api/stories/:id/package', h(req => {
 
 // ---------------------------------------------------------------- jobs
 app.get('/api/jobs', h(req => {
-  const titles = new Map(docs.list('story').map(s => [s.id, s.package?.title || s.title]));
+  const titles = new Map(docs.list('story', undefined, { archived: true }).map(s => [s.id, s.package?.title || s.title]));
   return jobs.list({ status: req.query.status as string, limit: 300 }).map(j => ({ ...j, storyTitle: titles.get(j.story_id) || (j.story_id === '_system' ? 'System' : 'Deleted story') }));
 }));
 app.post('/api/jobs/:id/:action', h(req => {
@@ -757,7 +757,7 @@ app.post('/api/open', h(req => {
 app.post('/api/youtube/disconnect', h(() => { disconnect(); events.log('warn', 'youtube', 'YouTube disconnected'); return youtubeStatus(); }));
 app.post('/api/youtube/sync', h(async () => {
   if (!youtubeStatus().connected) throw new Error('YouTube is not connected');
-  const pub = docs.list('story').filter(s => s.publication?.videoId);
+  const pub = docs.list('story', undefined, { archived: true }).filter(s => s.publication?.videoId);
   const ids = pub.map(s => s.publication.videoId);
   const vids: any[] = [];
   for (let i = 0; i < ids.length; i += 50) vids.push(...await videos(ids.slice(i, i + 50)));
@@ -873,7 +873,7 @@ app.get('/api/storage', h(() => { const plan = retentionPlan(); return { usage: 
 app.post('/api/storage/retention/apply', h(req => { if (req.body.confirm !== 'DELETE OLD RENDERS') throw new Error('Confirmation phrase required'); return applyRetention('owner'); }));
 app.post('/api/stories/:id/protect', h(req => { const st = story(P(req, 'id')); return docs.put('story', { id: st.id, protected: !!req.body.protected }); }));
 app.get('/api/analytics', h(() => {
-  const all = docs.list('story');
+  const all = docs.list('story', undefined, { archived: true });
   const done = jobs.list({ status: 'done', limit: 500 });
   const failed = jobs.list({ status: 'failed', limit: 500 });
   const stageTimes = [...STAGES, 'discover'].map(st => { const js = done.filter(j => j.kind === st && j.started_at && j.finished_at); const avg = js.length ? js.reduce((a, j) => a + (Date.parse(j.finished_at!) - Date.parse(j.started_at!)), 0) / js.length / 1000 : null; return { stage: st, runs: js.length, avgSec: avg && Math.round(avg), failures: failed.filter(j => j.kind === st).length }; });

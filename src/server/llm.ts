@@ -187,7 +187,10 @@ export async function llm(prompt: string, opts: CallOpts = {}): Promise<string> 
     }
   }
   const last = errors[errors.length - 1] || 'no provider available';
-  throw new JobError(errors.length > 1 ? `All providers failed — ${errors.join(' | ')}` : last, /auth|key|enabled|budget/i.test(last) ? 'permanent' : 'transient');
+  const msg = errors.length > 1 ? `All providers failed — ${errors.join(' | ')}` : last;
+  // A rate limit is temporary even when its message mentions keys or billing: wait for the first cooldown to end.
+  if (errors.some(e => /\b429\b|rate.?limit/i.test(e))) throw new JobError(msg, 'transient', plan.chain.map(p => cooldown(p)?.until).filter(Boolean).sort()[0] as string | undefined);
+  throw new JobError(msg, /auth|key|enabled|budget/i.test(last) ? 'permanent' : 'transient');
 }
 
 export async function llmJson<T = any>(prompt: string, opts: Omit<CallOpts, 'json'> = {}): Promise<T> {
