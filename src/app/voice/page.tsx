@@ -123,6 +123,7 @@ function CaptionSettings({ s, onSaved }: { s: any; onSaved: (x: any) => void }) 
     <div className="grid grid-cols-[1fr_300px] gap-4">
       <Card title="Caption style">
         <div className="space-y-4">
+          <Field label="Shorts caption style" hint="Punchy: two big uppercase words at a time in the middle of the frame, keyword highlighted, like fast-cut Shorts. Long-form keeps documentary captions."><Segmented value={c.shortsStyle || 'classic'} onChange={v => setC({ ...c, shortsStyle: v })} options={[{ id: 'classic', label: 'Classic' }, { id: 'punchy', label: 'Punchy' }]} /></Field>
           <Field label="Theme"><div className="flex gap-2">{Object.entries(THEMES).map(([k, col]) => <button key={k} onClick={() => setC({ ...c, theme: k })} className={cn('flex items-center gap-2 h-9 px-3 rounded-lg border capitalize', c.theme === k ? 'border-gold bg-gold/10' : 'border-line-2')}><span className="w-4 h-4 rounded-full" style={{ background: col }} />{k}</button>)}</div></Field>
           <Field label={`Words per caption · ${c.wordsPerCaption}`}><input type="range" min={2} max={8} value={c.wordsPerCaption} onChange={e => setC({ ...c, wordsPerCaption: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>
           <Field label={`Max characters per caption · ${c.maxChars}`}><input type="range" min={14} max={40} value={c.maxChars} onChange={e => setC({ ...c, maxChars: +e.target.value })} className="w-full accent-[#d4b062]" /></Field>

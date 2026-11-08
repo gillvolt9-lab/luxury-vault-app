@@ -94,11 +94,12 @@ export function afterStage(storyId: string, stage: Stage) {
     const rep = story.qc?.[0];
     if (rep && !rep.verdict.startsWith('PASS')) { blockStory(story, `QC ${rep.verdict} (${rep.score}/100): ${rep.reviewReason || rep.checks.filter((c: any) => c.status === 'fail').map((c: any) => c.label).join(', ') || 'score below threshold'}`); return; }
     // QC is the final production gate: only now can a story become reviewable or auto-approved.
-    // Long-form always waits for a human approval, whatever the approval rule.
-    const auto = s.approval === 'auto_on_pass' && rep?.verdict === 'PASS' && rep.score >= s.qcMinScore && !isLongform(story);
+    // auto_on_pass: clean PASS only; auto_on_pass_warning: PASS or PASS_WARNING. Long-form only with its own switch.
+    const passes = s.approval === 'auto_on_pass' ? rep?.verdict === 'PASS' : s.approval === 'auto_on_pass_warning' ? !!rep?.verdict.startsWith('PASS') : false;
+    const auto = passes && rep!.score >= s.qcMinScore && (!isLongform(story) || (s as any).autoApproveLongform === true);
     docs.put('story', { id: storyId, status: auto ? 'approved' : 'awaiting_approval', ...(auto ? { approval: { by: 'runner (auto: QC PASS)', at: new Date().toISOString(), renderVersion: story.renders?.[0]?.version } } : {}) });
     const held = rep?.checks?.filter((c: any) => c.status === 'warn').map((c: any) => c.label) || [];
-    events.log('info', 'runner', auto ? 'Auto-approved after QC PASS' : s.approval === 'auto_on_pass' && held.length ? `Held for human review (auto-approval needs a clean PASS): ${held.join(', ')}` : 'Awaiting human approval', storyId);
+    events.log('info', 'runner', auto ? `Auto-approved after QC ${rep!.verdict} (${rep!.score}/100)` : s.approval === 'auto_on_pass' && held.length ? `Held for human review (auto-approval needs a clean PASS): ${held.join(', ')}` : 'Awaiting human approval', storyId);
     // Review notifications go out once a day as a digest (review.ts); nothing is emailed per video.
   }
 }
@@ -125,6 +126,9 @@ export async function tick() {
     notify(st.title, free ? 'Missed its slot and was rescheduled' : 'Missed its slot — needs a new time', 'onFailure');
     if (free) taken.add(free.toISOString());
   }
+  // 2a. Keep the inbox stocked ahead of need: below 3 days of Shorts slots, discover now instead of when a slot is empty.
+  const shortIdeas = stories.filter(x => x.status === 'idea' && !x.rejected && formatOf(x) === 'short').length;
+  if (s.autoDiscover && shortIdeas < 3 * s.slots.length && Date.now() - lastDiscover > 30 * 60_000) { lastDiscover = Date.now(); if (jobs.enqueue('_system', 'discover')) events.log('info', 'runner', `Idea inbox low (${shortIdeas} Shorts ideas) — discovery queued`); }
   // 2. Fill slots whose production window has opened.
   const active = stories.filter(x => ACTIVE.includes(x.status));
   const horizon = now.getTime() + (s.prepHours + 1) * 36e5;

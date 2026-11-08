@@ -2,6 +2,7 @@ import { kv, events } from './db';
 // Kept in sync with llm.ts REGISTRY (settings must not import the router).
 export const PROVIDER_IDS = ['ollama', 'gemini', 'groq', 'cerebras', 'openrouter', 'nvidia', 'mistral', 'deepseek', 'together', 'openai', 'anthropic'];
 
+export const APPROVAL_RULES = ['manual', 'auto_on_pass', 'auto_on_pass_warning'];
 export const DEFAULT_SETTINGS = {
   runner: {
     state: 'paused' as 'running' | 'paused' | 'stopped',
@@ -11,7 +12,8 @@ export const DEFAULT_SETTINGS = {
     timezone: 'America/New_York',
     prepHours: 3,
     priority: 'quality' as 'quality' | 'speed',
-    approval: 'manual' as 'manual' | 'auto_on_pass',
+    approval: 'manual' as 'manual' | 'auto_on_pass' | 'auto_on_pass_warning',
+    autoApproveLongform: false, // long-form waits for you unless this is on
     qcMinScore: 80,
     maxAttempts: 3,
     maxActive: 3,
@@ -53,7 +55,7 @@ export const DEFAULT_SETTINGS = {
   voice: { provider: 'kokoro' as 'kokoro' | 'macos_say', kokoroVoice: 'am_adam', kokoroSpeed: 1.0, fallback: 'block' as 'block' | 'macos_say', voice: 'Daniel', rate: 175, targetLufs: -14, requireKokoro: true,
     // Long-form narration: local Orpheus (mlx-audio, Apache-2.0 weights) — no Kokoro and no silent fallback.
     longformVoice: 'dan', orpheusModel: 'mlx-community/orpheus-3b-0.1-ft-4bit', longformLufs: -16 },
-  captions: { theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 4, maxChars: 26, burnIn: true, safeBottomPct: 22, safeTopPct: 12, safeRightPct: 14, fontSize: 64, font: 'Avenir Next Demi Bold', textColor: '#F5F5F5', highlightColor: '#E9C46A', highlight: true, panelOpacity: 0.45, minSyncPct: 0.85 },
+  captions: { shortsStyle: 'classic' as 'classic' | 'punchy', theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 4, maxChars: 26, burnIn: true, safeBottomPct: 22, safeTopPct: 12, safeRightPct: 14, fontSize: 64, font: 'Avenir Next Demi Bold', textColor: '#F5F5F5', highlightColor: '#E9C46A', highlight: true, panelOpacity: 0.45, minSyncPct: 0.85 },
   brand: {
     bannedPhrases: ['in today\'s video', 'smash that like', 'without further ado', 'game-changer', 'you won\'t believe'],
     channelName: 'Luxury Vault',
@@ -100,6 +102,8 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
   }
   const r = cur.runner as Settings['runner'];
   if (!['running', 'paused', 'stopped'].includes(r.state)) throw new Error('Invalid runner state');
+  if (!APPROVAL_RULES.includes(r.approval)) throw new Error(`approval must be one of ${APPROVAL_RULES.join(', ')}`);
+  if (typeof (r as any).autoApproveLongform !== 'boolean') throw new Error('autoApproveLongform must be true or false');
   if (!Array.isArray(r.slots) || !r.slots.every(s => SLOT.test(s))) throw new Error('Slots must be HH:MM');
   r.slots = [...new Set(r.slots)].sort();
   const lf = (r as any).longformSlots ?? [];

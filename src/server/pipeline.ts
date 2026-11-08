@@ -59,7 +59,9 @@ function captionsFromWords(story: Doc, text: string, words: any[], duration: num
   const s = getSettings();
   const al = alignWords(text, words, duration);
   const entity = (story.research?.entity || '').split(/\s+/).filter((w: string) => w.length > 2);
-  const cues = cuesFromWords(al.words, { maxWords: s.captions.wordsPerCaption, maxChars: s.captions.maxChars, emphasis: s.captions.highlight ? entity : [] });
+  // Punchy Shorts captions (reference style): two words at a time.
+  const punchy = !isLongform(story) && (s.captions as any).shortsStyle === 'punchy';
+  const cues = cuesFromWords(al.words, { maxWords: punchy ? 2 : s.captions.wordsPerCaption, maxChars: punchy ? 16 : s.captions.maxChars, emphasis: s.captions.highlight ? entity : [] });
   const forcedPct = forced ? forced.aligned_words / Math.max(1, forced.total_words) : 1;
   const method = source === 'kokoro' ? 'kokoro word timestamps' : source === 'forced' ? forced!.method : 'orpheus sentence-exact timing (words proportional within each sentence)';
   writeFileSync(wordsFile, JSON.stringify(al.words));
@@ -89,16 +91,20 @@ const profileFor = (format: string) => format === 'landscape' ? { name: 'landsca
 // ---------------------------------------------------------------- discovery
 // Off-brand for a luxury channel: crime, punishment, violence, sexual content and deaths. Business disputes stay in.
 export const OFF_BRAND = /\b(heist|robbery|robbed|stolen|theft|thie(f|ves)|burglar\w*|arrest(ed)?|charged with|convicted|sentenced|prison|jail(ed)?|murder\w*|kill(ed|ing)|shooting|stabb\w*|assault\w*|rape\w*|sex(ual)? (trafficking|abuse|assault)|trafficking|abuse|died|dies|death|dead|funeral|overdose)\b/i;
-/** Long-form ideas don't come from news: propose iconic, well-documented subjects and keep only those Commons can
- *  illustrate for 8–10 minutes (≥6 sharp, cleared, exact pictures). Tops up to two ideas per daily long-form slot. */
-export async function topUpLongform(ask = llmJson, probe = footageProbe) {
-  const s = getSettings(), want = 2 * ((s.runner as any).longformSlots?.length || 0);
-  const all = docs.list('story'), have = all.filter(x => x.format === 'longform' && x.status === 'idea' && !x.rejected).length;
+/** Evergreen ideas that don't depend on the news: propose iconic, well-documented subjects and keep only those the
+ *  footage can carry (long-form ≥6 sharp, cleared, exact pictures for 8–10 minutes; a Short ≥3). Long-form keeps two
+ *  ideas per daily long-form slot; Shorts top up to three days of slots when news discovery runs dry. */
+export const topUpLongform = (ask = llmJson, probe = footageProbe) => topUpIdeas('longform', ask, probe);
+export async function topUpIdeas(format: 'short' | 'longform', ask = llmJson, probe = footageProbe) {
+  const s = getSettings(), long = format === 'longform';
+  const want = long ? 2 * ((s.runner as any).longformSlots?.length || 0) : 3 * s.runner.slots.length, minPics = long ? 6 : 3;
+  const all = docs.list('story'), mine = (x: Doc) => (x.format === 'longform') === long;
+  const have = all.filter(x => mine(x) && x.status === 'idea' && !x.rejected).length;
   if (have >= want) return 0;
-  const avoid = all.filter(x => x.format === 'longform').map(x => x.title).slice(0, 40);
+  const avoid = all.filter(mine).map(x => x.title).slice(0, 60);
   const r = await ask<{ ideas: { title: string; subject: string; angle: string; category: string }[] }>(
-    `You plan 8–10 minute documentaries for the luxury channel "${s.brand.channelName}" (topics: ${s.goals.topics.join(', ')}).\n` +
-    `Propose ${Math.min(8, (want - have) * 2)} evergreen subjects: each one specific, iconic and well documented (it has its own Wikipedia article), with a real story — history, makers, records, provenance. No news, no listicles, no people's private lives.\n` +
+    `You plan ${long ? '8–10 minute documentaries' : '45-second YouTube Shorts built on one surprising, verifiable fact'} for the luxury channel "${s.brand.channelName}" (topics: ${s.goals.topics.join(', ')}).\n` +
+    `Propose ${Math.min(long ? 8 : 12, (want - have) * 2)} evergreen subjects: each one specific, iconic and well documented (it has its own Wikipedia article), with a real story — history, makers, records, provenance. No news, no listicles, no people's private lives.\n` +
     `Avoid these existing titles: ${avoid.join(' | ') || 'none'}.\n` +
     `Return JSON {"ideas":[{"title": a compelling documentary title, "subject": the exact subject name as Wikipedia titles it, "angle": one sentence, "category": one of Watches, Automotive, Travel, Yachts, Jewelry, Fashion, Real Estate, Lifestyle}]}`,
     { task: 'research' });
@@ -108,8 +114,8 @@ export async function topUpLongform(ask = llmJson, probe = footageProbe) {
   for (const i of (r?.ideas || []).filter(i => i?.title && i?.subject)) {
     if (have + added >= want || seen.has(norm(i.title)) || OFF_BRAND.test(i.title)) continue;
     const p = await probe(i.subject);
-    if (p.usable < 6) { events.log('info', 'discover', `Long-form idea skipped — only ${p.usable} usable pictures of “${i.subject}”`); continue; }
-    docs.put('story', { status: 'idea', format: 'longform', title: i.title.slice(0, 140), angle: i.angle, category: i.category || 'Lifestyle', topicSubject: i.subject, score: 70, evergreen: true, origin: 'longform-discovery', footageProbe: p });
+    if (p.usable < minPics) { events.log('info', 'discover', `${long ? 'Long-form' : 'Evergreen Short'} idea skipped — only ${p.usable} usable pictures of “${i.subject}”`); continue; }
+    docs.put('story', { status: 'idea', ...(long ? { format: 'longform' } : {}), title: i.title.slice(0, 140), angle: i.angle, category: i.category || 'Lifestyle', topicSubject: i.subject, score: long ? 70 : 62, evergreen: true, origin: long ? 'longform-discovery' : 'evergreen-discovery', footageProbe: p });
     seen.add(norm(i.title)); added++;
   }
   return added;
@@ -119,6 +125,7 @@ export async function topUpLongform(ask = llmJson, probe = footageProbe) {
 // (measured: 3 new ideas across 8 topics) while three rotated angles found 208.
 export const DISCOVER_ANGLES = ['unveiled', 'launch', 'record', 'auction', 'first look', 'limited edition', 'new', 'inside'];
 export const discoverQueries = (topic: string, round: number) => [0, 1].map(k => `${topic} ${DISCOVER_ANGLES[(round * 2 + k) % DISCOVER_ANGLES.length]} when:7d`);
+const BROLL: Record<string, string> = { Jewelry: 'gold jewelry macro', Watches: 'watch mechanism macro', Automotive: 'sports car night drive', Yachts: 'yacht ocean aerial', Travel: 'luxury hotel lobby', 'Real Estate': 'luxury mansion interior', Fashion: 'fashion atelier fabric', Lifestyle: 'champagne pour slow motion' };
 export async function discover(report: Report) {
   const s = getSettings();
   const all = docs.list('story');
@@ -143,7 +150,9 @@ export async function discover(report: Report) {
     }
   }
   const longform = (s.runner as any).longformSlots?.length ? await topUpLongform().catch(e => { events.log('warn', 'discover', `Long-form ideas: ${e.message}`); return 0; }) : 0;
-  events.log('success', 'discover', `Discovery added ${created} ideas${longform ? ` + ${longform} long-form` : ''} (${dupes} duplicates clustered${offBrand.length ? `, ${offBrand.length} off-brand skipped, e.g. “${offBrand[0].slice(0, 80)}”` : ''})`);
+  // News ran dry: evergreen Shorts keep the slots filled (no-op while the inbox already holds three days of ideas).
+  const evergreen = await topUpIdeas('short').catch(e => { events.log('warn', 'discover', `Evergreen ideas: ${e.message}`); return 0; });
+  events.log('success', 'discover', `Discovery added ${created} ideas${evergreen ? ` + ${evergreen} evergreen` : ''}${longform ? ` + ${longform} long-form` : ''} (${dupes} duplicates clustered${offBrand.length ? `, ${offBrand.length} off-brand skipped, e.g. “${offBrand[0].slice(0, 80)}”` : ''})`);
   return { created, dupes, offBrand: offBrand.length };
 }
 
@@ -242,7 +251,7 @@ Use ONLY these verified facts. Do not invent numbers, dates, quotes or people. W
 Structure for retention: open with a hook that states why this matters within 15 seconds (no channel intro, no "in this video"); pose a central question; move through 8-12 sections that each advance the story (origin, turning points, the people, the numbers that matter, what makes it unique, controversy or cost if supported by the facts, legacy); place a reveal or answer late; end with a satisfying conclusion and one closing line.
 Voice: sophisticated, cinematic, precise, conversational for listening; short sentences; no hype words. Never use: ${s.brand.bannedPhrases.join('; ')}.
 Length: ${minW}-${maxW} words of narration in total (it will be read at about 131 words per minute).
-Return JSON {"title":"<=70 chars, accurate, no clickbait","thumbText":"<=4 words","hook":"2-3 sentences","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"4-9 sentences","visual":"what should be on screen","query":"specific footage search for this section"}],"ending":"2-3 sentences"}.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`;
+Return JSON {"title":"<=70 chars, accurate, no clickbait","thumbText":"<=4 words","hook":"2-3 sentences","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"4-9 sentences","visual":"what should be on screen","query":"specific footage search for this section","broll":"2-4 word stock-video search for atmosphere, no brand or product names (e.g. candlelit palace hall)"}],"ending":"2-3 sentences"}.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`;
 }
 
 export async function script(story: Doc, report: Report) {
@@ -450,6 +459,8 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   // Long-form: ~100 shots need far more distinct images than search returns — add the subject's Commons family,
   // dealt round-robin so each scene gets different pictures (the subject gate still judges every one).
   const family = isLongform(story) ? await commonsFamily(commonsBySubject.map(c => c.file), searchName, 150).catch(e => { unavailable.push(`Commons family error: ${e.message}`); return []; }) : [];
+  // Real motion footage of the subject itself (Pexels has real cars, hotels, watches); judged like any candidate.
+  const pexelsSubject = await pexelsVideos(searchName, orientation, 15).then(r => r.items).catch(e => { unavailable.push(`Pexels error: ${e.message}`); return [] as any[]; });
   const commonsVideo = (await commonsSearch(searchName, 6, 'video').catch(() => [])).filter(v => (v.bytes || 0) < 200e6 && (v.duration || 0) >= 3);
   for (const i of sections) {
     const sec = sc.sections[i];
@@ -458,8 +469,15 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
     for (const a of library) push({ id: `lib-${a.id}-${i}`, section: i, kind: a.type, source: 'library', title: a.title, text: `${a.title} ${(a.tags || []).join(' ')}`, thumb: a.thumbnail || (a.type === 'image' ? a.file : null), preview: a.type === 'video' ? a.file : null, duration: a.duration, width: a.width, height: a.height, license: a.license, author: a.attribution, rights: a.rights || rightsForLicense(a.license), assetId: a.id, originUrl: a.originUrl?.split('?')[0], ownerTagged: a.source === 'upload' });
     const perScene = await commonsSearch(`${searchName} ${q.split(/\s+/).filter((w: string) => !searchName.toLowerCase().includes(w.toLowerCase())).slice(0, 3).join(' ')}`, 6).catch(() => []);
     for (const c of [...commonsBySubject, ...perScene, ...family.filter((_, k) => k % sc.sections.length === i)]) push({ id: `${c.id}-${i}`, section: i, kind: 'image', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, mime: c.mime, rights: rightsForLicense(c.license) });
+    for (const v of pexelsSubject) push({ id: `${v.id}-s${i}`, section: i, kind: 'video', source: 'pexels', title: v.title, text: v.title, thumb: v.thumbnail, preview: v.preview, downloadUrl: v.downloadUrl, pageUrl: v.pageUrl, author: v.author, license: v.license, duration: v.duration, rights: 'cleared' });
     for (const c of commonsVideo) push({ id: `${c.id}-${i}`, section: i, kind: 'video', source: 'wikimedia', title: c.title, text: `${c.title} ${c.description}`, thumb: c.thumb, downloadUrl: c.downloadUrl, pageUrl: c.pageUrl, author: c.author, license: c.license, width: c.width, height: c.height, duration: c.duration, mime: c.mime, rights: rightsForLicense(c.license) });
     try {
+      // Long-form B-roll: generic motion footage for atmosphere, searched by the script's broll phrase (never the subject).
+      if (isLongform(story)) {
+        const bq = String(sec.broll || BROLL[story.category] || 'luxury interior detail').slice(0, 60);
+        const br = await pexelsVideos(bq, orientation, 3);
+        for (const v of br.items) push({ id: `${v.id}-b${i}`, section: i, kind: 'video', source: 'pexels', broll: true, brollQuery: bq, title: v.title, text: `${v.title} ${bq}`, thumb: v.thumbnail, preview: v.preview, downloadUrl: v.downloadUrl, pageUrl: v.pageUrl, author: v.author, license: v.license, duration: v.duration, rights: 'cleared' });
+      }
       const px = await pexelsVideos(q, orientation, 4);
       if (!px.available) unavailable.push('Pexels (no API key)');
       for (const v of px.items) push({ id: `${v.id}-${i}`, section: i, kind: 'video', source: 'pexels', title: v.title, text: v.title, thumb: v.thumbnail, preview: v.preview, downloadUrl: v.downloadUrl, pageUrl: v.pageUrl, author: v.author, license: v.license, duration: v.duration, rights: 'cleared' });
@@ -488,7 +506,7 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
     const m = matchSubject(isLongform(story) ? searchName : entity, sec.query || sec.heading, c.text);
     let reject: string | null = prevRejected[c.id] || null;
     if (!reject && c.rights === 'blocked') reject = `License not usable on a commercial channel (${c.license})`;
-    if (!reject && m.subject === 'none' && !(c.ownerTagged && m.queryCov >= 0.5)) reject = `Does not depict ${entity} (subject match ${Math.round(m.entityCov * 100)}%)`;
+    if (!reject && m.subject === 'none' && !c.broll && !(c.ownerTagged && m.queryCov >= 0.5)) reject = `Does not depict ${entity} (subject match ${Math.round(m.entityCov * 100)}%)`;
     if (!reject && c.kind === 'image' && c.width && c.height && Math.max(c.width, c.height) < minEdge) reject = `Too low resolution (${c.width}×${c.height})`;
     if (!reject && /\b(logo|icon|map|diagram|chart|signature|coat of arms)\b/i.test(c.text)) reject = 'Logo/diagram, not footage of the subject';
     if (!reject && /\b(cmc|modell|modello|maquette|miniature|scale model|model car|model kit|toy|replica|lego|die-?cast|figurine|1[:\/](8|12|18|24|32|43|64))\b/i.test(c.text)) reject = 'Scale model or replica, not the real subject';
@@ -504,7 +522,7 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   const used = new Set<string>(single ? Object.entries(selection).filter(([k]) => +k !== onlySection).map(([, v]) => candidates.find(c => c.id === v)).filter(Boolean).map(mediaKey) : []);
   const rank = (c: any) => ({ exact: 3, brand: 2, related: 1, none: 0 } as any)[c.subject] * 10 + c.relevance + (c.kind === 'video' ? 0.5 : 0);
   for (const i of sections) {
-    const ok = candidates.filter(c => c.section === i && !c.rejected && c.rights === 'cleared').sort((a, b) => rank(b) - rank(a));
+    const ok = candidates.filter(c => c.section === i && !c.broll && !c.rejected && c.rights === 'cleared').sort((a, b) => rank(b) - rank(a));
     const pick = ok.find(c => !used.has(mediaKey(c))) || ok[0];
     selection[i] = pick?.id ?? null;
     if (pick) used.add(mediaKey(pick));
@@ -698,7 +716,7 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
     const kind: 'image' | 'video' | 'card' = mat?.kind || 'card';
     const addInput = (m: { file: string; kind: 'image' | 'video' }, c: any) => {
       if (m.kind === 'image') inputs.push('-i', m.file);
-      else inputs.push('-ss', String(c.clipStart || 0), '-stream_loop', '-1', '-t', len.toFixed(3), '-i', m.file);
+      else inputs.push('-ss', String(shot.clipStart ?? c.clipStart ?? 0), '-stream_loop', '-1', '-t', len.toFixed(3), '-i', m.file);
       return idx++;
     };
     let main: number;
@@ -736,10 +754,12 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
     report(8, 'Rendering caption cards & motion graphics');
     const cdir = path.join(dir, `captions-v${version}`); mkdirSync(cdir, { recursive: true });
     const cs = s.captions;
-    const y = 1 - cs.safeBottomPct / 100 - 0.07;
-    const size = prof.name === 'shorts' ? cs.fontSize : Math.round(cs.fontSize * 0.8);
+    // Punchy Shorts: big outlined uppercase words in the lower-middle of the frame, no backing panel.
+    const punchy = prof.name === 'shorts' && (cs as any).shortsStyle === 'punchy';
+    const y = punchy ? 0.62 : 1 - cs.safeBottomPct / 100 - 0.07;
+    const size = punchy ? Math.round(cs.fontSize * 1.35) : prof.name === 'shorts' ? cs.fontSize : Math.round(cs.fontSize * 0.8);
     const maxWidth = W * (1 - 2 * cs.safeRightPct / 100); // symmetric margins keep text clear of the Shorts action buttons
-    const cards = nar.cues.map((c: any, k: number) => ({ text: c.text, out: path.join(cdir, `c${k}.png`), w: W, h: H, size, color: cs.textColor || CAPTION_COLORS[cs.theme] || '#F5F5F5', y, stroke: 2.5, shade: true, shadeAlpha: cs.panelOpacity, maxWidth, font: cs.font, highlight: cs.highlight ? c.highlight || undefined : undefined, highlightColor: cs.highlightColor }));
+    const cards = nar.cues.map((c: any, k: number) => ({ text: punchy ? String(c.text).toUpperCase() : c.text, out: path.join(cdir, `c${k}.png`), w: W, h: H, size, color: cs.textColor || CAPTION_COLORS[cs.theme] || '#F5F5F5', y, stroke: punchy ? 5 : 2.5, shade: !punchy, shadeAlpha: cs.panelOpacity, maxWidth, font: cs.font, highlight: cs.highlight ? (punchy ? c.highlight?.toUpperCase() : c.highlight) || undefined : undefined, highlightColor: cs.highlightColor }));
     const big = prof.name === 'shorts' ? 1 : 0.8;
     const anim = [
       // Stat callout: the verified figure large in the display serif, its section label small in gold beneath; kicker: subject name up top.

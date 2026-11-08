@@ -105,14 +105,15 @@ export default function RunnerPage() {
                   </div>}
                   {tab === 'quality' && <div className="grid grid-cols-2 gap-x-6 gap-y-4">
                     <Field label="Approval rule" className="col-span-2">
-                      <div className="grid grid-cols-2 gap-2">
-                        {[{ id: 'manual', t: 'Human approval required', d: 'Every video waits in Quality Control for your approval.' }, { id: 'auto_on_pass', t: 'Auto-approve clean passes', d: 'Only a QC verdict of PASS (no warnings) at or above the minimum score is approved automatically.' }].map(o => (
+                      <div className="grid grid-cols-3 gap-2">
+                        {[{ id: 'manual', t: 'Human approval required', d: 'Every video waits in Quality Control for your approval.' }, { id: 'auto_on_pass', t: 'Auto-approve clean passes', d: 'Only a QC verdict of PASS (no warnings) at or above the minimum score is approved automatically.' }, { id: 'auto_on_pass_warning', t: 'Auto-approve passes, warnings included', d: 'PASS or PASS WITH WARNINGS at or above the minimum score is approved and published on its slot. Failed or blocked QC never is.' }].map(o => (
                           <button key={o.id} onClick={() => set('runner', 'approval', o.id)} className={cn('text-left p-3 rounded-lg border', draft.runner.approval === o.id ? 'border-gold/50 bg-gold/[.07]' : 'border-line-2 bg-surface-2 hover:border-line-2')}>
                             <div className="flex items-center gap-2 text-[12.5px] font-medium"><span className={cn('w-3 h-3 rounded-full border', draft.runner.approval === o.id ? 'border-gold bg-gold' : 'border-ink-3')} />{o.t}</div>
                             <div className="text-[11.5px] text-ink-3 mt-1 pl-5">{o.d}</div>
                           </button>))}
                       </div>
                     </Field>
+                    {draft.runner.approval !== 'manual' && <div className="col-span-2 flex items-center justify-between text-[12.5px] p-3 rounded-lg border border-line-2 bg-surface-2"><span>Include long-form videos<span className="block text-[11px] text-ink-3">Off: every long-form video waits for your approval, whatever the rule above.</span></span><Toggle checked={!!draft.runner.autoApproveLongform} onChange={(v: boolean) => set('runner', 'autoApproveLongform', v)} /></div>}
                     <Field label="Minimum QC score"><div className="flex items-center gap-2"><input type="range" min={50} max={100} value={draft.runner.qcMinScore} onChange={e => set('runner', 'qcMinScore', +e.target.value)} className="flex-1 accent-[#d4b062]" /><span className="tabular w-8 text-right">{draft.runner.qcMinScore}</span></div></Field>
                     <Field label="Retry attempts per stage" hint="Exponential backoff: 30s, 60s, 120s…"><input type="number" min={1} max={10} className="input w-24" value={draft.runner.maxAttempts} onChange={e => set('runner', 'maxAttempts', +e.target.value)} /></Field>
                     <div className="col-span-2"><Notice tone="info">Hard gates that cannot be overridden: any failed QC check blocks the video; unverified numbers in the script fail factual consistency; footage without cleared rights cannot be selected.</Notice></div>

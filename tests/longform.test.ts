@@ -133,3 +133,32 @@ test('long-form ideas are topped up only with subjects Commons can illustrate (�
   assert.equal(await topUpLongform(async () => { throw new Error('should not ask'); }, async () => ({ usable: 9 }) as any), 0, 'full: no AI call');
   updateSettings({ runner: { longformSlots: [] } } as any);
 });
+
+test('approval rules: warnings-included auto-approves PASS_WARNING; long-form only with its switch; failures never', () => {
+  const qc = (verdict: string, score = 90) => [{ verdict, score, checks: [{ status: 'warn', label: 'x' }] }];
+  const mk = (verdict: string, format?: string) => docs.put('story', { status: 'in_production', title: `Approval ${verdict} ${format || 'short'}`, ...(format ? { format } : {}), qc: qc(verdict), renders: [{ version: 1 }] });
+  const run = (st: any) => { afterStage(st.id, 'qc'); return docs.get('story', st.id)!.status; };
+  updateSettings({ runner: { approval: 'auto_on_pass', qcMinScore: 75, autoApproveLongform: false } } as any);
+  assert.equal(run(mk('PASS_WARNING')), 'awaiting_approval', 'clean-pass rule holds warnings');
+  updateSettings({ runner: { approval: 'auto_on_pass_warning' } } as any);
+  assert.equal(run(mk('PASS_WARNING')), 'approved');
+  assert.equal(run(mk('PASS_WARNING', 'longform')), 'awaiting_approval', 'long-form waits by default');
+  assert.equal(run(mk('BLOCKED')), 'blocked', 'a failed QC is never approved');
+  updateSettings({ runner: { autoApproveLongform: true } } as any);
+  assert.equal(run(mk('PASS_WARNING', 'longform')), 'approved');
+  assert.throws(() => updateSettings({ runner: { approval: 'yolo' } } as any), /approval must be one of/);
+  updateSettings({ runner: { approval: 'manual', autoApproveLongform: false } } as any);
+});
+
+test('evergreen Shorts top up a dry inbox (≥3 usable pictures each) and stop at three days of slots', async () => {
+  const { topUpIdeas } = await import('../src/server/pipeline');
+  for (const s of docs.list('story').filter(x => x.status === 'idea')) docs.put('story', { id: s.id, status: 'archived' });
+  updateSettings({ runner: { slots: ['10:00'] } } as any); // want 3
+  const ideas = ['A', 'B', 'C', 'D', 'E'].map(k => ({ title: `Evergreen subject ${k} explained`, subject: `Subject ${k}`, angle: 'x', category: 'Watches' }));
+  const added = await topUpIdeas('short', async () => ({ ideas }) as any, async (s: string) => ({ usable: s === 'Subject A' ? 2 : 4, library: 0, commons: 4, searched: true }));
+  assert.equal(added, 3);
+  const made = docs.list('story').filter(x => x.status === 'idea');
+  assert.ok(made.every(x => !x.format && x.evergreen && x.origin === 'evergreen-discovery'), 'Shorts, marked evergreen');
+  assert.ok(!made.some(x => x.topicSubject === 'Subject A'), 'too few pictures → skipped');
+  updateSettings({ runner: { slots: ['10:00', '14:00', '18:00', '22:00'] } } as any);
+});

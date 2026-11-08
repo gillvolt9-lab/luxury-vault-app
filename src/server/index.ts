@@ -1,5 +1,6 @@
 // Luxury Vault local service: JSON API + static UI + media, bound to 127.0.0.1.
 import { problemCount } from './diagnostics';
+import { APPROVAL_RULES } from './settings';
 import { rendersToday } from './resources';
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'node:path';
@@ -425,7 +426,7 @@ app.post('/api/qc/reviewers/:id/test', h(async req => {
   return { ...rev, provider: id, note: 'Test script contains one unsupported date (1903) — a good reviewer flags it.', selectedReviewers: prev };
 }));
 app.get('/api/autonomy', h(() => autonomyChecklist()));
-app.post('/api/autonomy', h(req => { const { enabled, approval } = req.body; if (typeof enabled !== 'boolean') throw new Error('enabled (true/false) required'); if (approval && !['manual', 'auto_on_pass'].includes(approval)) throw new Error('approval must be manual or auto_on_pass'); return setAutonomy(enabled, approval); }));
+app.post('/api/autonomy', h(req => { const { enabled, approval } = req.body; if (typeof enabled !== 'boolean') throw new Error('enabled (true/false) required'); if (approval && !APPROVAL_RULES.includes(approval)) throw new Error(`approval must be one of ${APPROVAL_RULES.join(', ')}`); return setAutonomy(enabled, approval); }));
 app.get('/api/audit', h(req => events.list({ limit: Math.min(500, Number(req.query.limit) || 200) }).filter(e => ['settings', 'autonomy', 'ops', 'publish', 'ai', 'health', 'storage', 'editorial'].includes(e.scope) || /publish|upload|Kill switch|budget/i.test(e.message))));
 // ---- AI providers: real status, real connection tests, model discovery, task routing
 app.get('/api/providers', h(() => {

@@ -12,7 +12,7 @@ const ICON: Record<string, any> = { ok: <CheckCircle2 className="w-3.5 h-3.5 tex
 export function AutonomyCard({ onChange }: { onChange?: () => void }) {
   const q = useApi<any>('/api/autonomy', 20000);
   const [confirm, setConfirm] = useState(false);
-  const [approval, setApproval] = useState<'manual' | 'auto_on_pass'>('manual');
+  const [approval, setApproval] = useState<'manual' | 'auto_on_pass' | 'auto_on_pass_warning'>('manual');
   const toast = useToast();
   const d = q.data;
   const apply = async (enabled: boolean) => {
@@ -38,7 +38,7 @@ export function AutonomyCard({ onChange }: { onChange?: () => void }) {
         <div className="space-y-3 text-[12.5px]">
           <p>The runner will start, find stories on its own and produce videos into your publishing slots.</p>
           {where?.level === 'warning' && <Notice tone="warn">{where.detail}</Notice>}
-          <div><div className="label mb-1">Approval</div><Segmented value={approval} onChange={setApproval} options={[{ id: 'manual', label: 'I approve every video' }, { id: 'auto_on_pass', label: 'Auto-approve clean QC passes' }]} />
+          <div><div className="label mb-1">Approval</div><Segmented value={approval} onChange={setApproval} options={[{ id: 'manual', label: 'I approve every video' }, { id: 'auto_on_pass', label: 'Auto-approve clean QC passes' }, { id: 'auto_on_pass_warning', label: 'Auto-approve passes incl. warnings' }]} />
             <p className="text-[11px] text-ink-3 mt-1">Auto-approval only applies to a clean PASS; anything with a warning (duplicate topic, ShareAlike imagery, sensitive subject…) waits for you.</p></div>
           <p className="text-[11.5px] text-ink-3">{d.items.find((i: any) => i.id === 'publishing')?.detail}. Live publishing still needs its own authorization in Settings.</p>
         </div>

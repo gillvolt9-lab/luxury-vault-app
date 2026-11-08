@@ -184,3 +184,33 @@ test('ShareAlike pictures rank below equally good non-ShareAlike ones, never abo
   assert.equal(plan([{ ...cand('sa-0', 0), license: 'CC BY-SA 4.0' }, { ...cand('by-0', 0), license: 'CC BY 4.0' }]), 'by-0');
   assert.equal(plan([{ ...cand('sa-0', 0), license: 'CC BY-SA 4.0' }, { ...cand('br-0', 0, 'brand'), license: 'CC BY 4.0' }]), 'sa-0', 'subject match still wins');
 });
+
+test('long-form B-roll: one moving atmosphere shot mid-section, never the opener, never a subject stand-in', () => {
+  const long = { ...script, sections: Array.from({ length: 4 }, (_, i) => ({ heading: `S${i}`, narration: 'The Zephyr Tourbillon in detail. '.repeat(6), query: 'Zephyr Tourbillon' })) };
+  const segs = [{ start: 0, end: 3 }, ...Array.from({ length: 4 }, (_, i) => ({ start: 3 + i * 30, end: 33 + i * 30 })), { start: 123, end: 126 }];
+  const candidates = Array.from({ length: 4 }, (_, i) => [
+    ...Array.from({ length: 6 }, (_, k) => ({ ...cand(`p${i}-${k}-${i}`, i), license: 'Public domain', downloadUrl: `https://x/p${i}-${k}.jpg` })),
+    { ...cand(`b${i}-${i}`, i, 'none', 'video'), broll: true, duration: 12, license: 'Pexels License', downloadUrl: `https://x/b${i}.mp4` },
+  ]).flat();
+  const shots = planShots({ id: 'br', format: 'longform', footage: { entity: ENTITY, candidates, selection: {} } } as any, long, { version: 1, duration: 126, segments: segs }, new Set());
+  const isB = (s: any) => candidates.find(c => c.id === s.candidateId)!.broll;
+  for (let i = 0; i < 4; i++) {
+    const sec = shots.filter(s => s.section === i);
+    assert.equal(sec.filter(isB).length, 1, `section ${i}: exactly one B-roll shot`);
+    assert.ok(!isB(sec[0]), 'never the opener');
+  }
+  const short = planShots({ id: 'brs', footage: { entity: ENTITY, candidates, selection: {} } } as any, long, { version: 1, duration: 126, segments: segs }, new Set());
+  assert.equal(short.filter(isB).length, 0, 'Shorts never use atmosphere B-roll');
+});
+
+test('real clips cut faster and several shots come from one clip at later start points', () => {
+  const one = { ...script, sections: [{ heading: 'S', narration: 'The Zephyr Tourbillon in detail. '.repeat(4), query: 'Zephyr Tourbillon' }] };
+  const n1 = { version: 1, duration: 23, segments: [{ start: 0, end: 3 }, { start: 3, end: 20 }, { start: 20, end: 23 }] };
+  const clips = [{ ...cand('v1-0', 0, 'exact', 'video'), duration: 20, downloadUrl: 'https://x/v1.mp4' }, { ...cand('v2-0', 0, 'exact', 'video'), duration: 20, downloadUrl: 'https://x/v2.mp4' }];
+  const stills = [cand('a-0', 0), cand('b-0', 0)];
+  const plan = (cands: any[]) => planShots({ id: 'clip', footage: { entity: ENTITY, candidates: cands, selection: {} } } as any, one, n1, new Set());
+  const withClips = plan(clips), withStills = plan(stills);
+  assert.ok(withClips.length > withStills.length, `clips ${withClips.length} shots vs stills ${withStills.length}`);
+  const v1 = withClips.filter(s => s.candidateId === 'v1-0');
+  assert.ok(v1.length >= 2 && new Set(v1.map(s => s.clipStart ?? 0)).size === v1.length, 'each cut from the same clip starts at a different point');
+});

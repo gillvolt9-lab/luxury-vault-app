@@ -37,11 +37,11 @@ export async function autonomyChecklist() {
   add(s.notifications.email && resend ? { id: 'alerts', level: 'ok', label: 'Alerts away from the Mac', detail: `Email to ${s.notifications.emailTo}` } : { id: 'alerts', level: 'warning', label: 'Alerts away from the Mac', detail: 'Email alerts are not set up — you will only see Mac notifications', href: '/settings' });
   const paid = TASKS.some(x => route(x).chain.some(p => p !== 'ollama'));
   add({ id: 'budget', level: 'info', label: 'Spending', detail: paid ? `Cloud AI may be used; capped at $${s.runner.monthlyBudgetUsd}/month overall and $${s.runner.perVideoBudgetUsd} per video` : 'Local AI only — no AI spending' });
-  add({ id: 'approval', level: 'info', label: 'Approval', detail: s.runner.approval === 'auto_on_pass' ? 'Auto-approve only clean QC passes; anything with a warning waits for you' : 'Every video waits for your approval' });
+  add({ id: 'approval', level: 'info', label: 'Approval', detail: s.runner.approval === 'auto_on_pass' ? 'Auto-approve only clean QC passes; anything with a warning waits for you' : s.runner.approval === 'auto_on_pass_warning' ? `Auto-approve QC passes, warnings included${(s.runner as any).autoApproveLongform ? ' (long-form too)' : '; long-form waits for you'}` : 'Every video waits for your approval' });
   return { at: new Date().toISOString(), enabled: !!(s as any).autonomy?.enabled, runnerState: s.runner.state, approval: s.runner.approval, role: ROLE, items, blockers: items.filter(i => i.level === 'blocker').length };
 }
 
-export async function setAutonomy(enable: boolean, approval?: 'manual' | 'auto_on_pass') {
+export async function setAutonomy(enable: boolean, approval?: 'manual' | 'auto_on_pass' | 'auto_on_pass_warning') {
   if (enable) {
     const c = await autonomyChecklist();
     if (c.blockers) throw Object.assign(new Error(`Cannot enable Autonomous Mode: ${c.items.filter(i => i.level === 'blocker').map(i => `${i.label} — ${i.detail}`).join('; ')}`), { status: 409 });

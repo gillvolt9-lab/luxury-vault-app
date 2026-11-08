@@ -22,10 +22,12 @@ export type Shot = {
   motion: Motion; focusX: number; focusY: number; zoom: number;
   transition: Transition; transitionDur: number; why: string;
   callout: { text: string; label: string } | null; edited: string[];
+  clipStart?: number; // a later cut from the same clip starts further in (several shots from one clip, like a real edit)
 };
 export type ShotEdit = Partial<Pick<Shot, 'candidateId' | 'motion' | 'transition' | 'focusX' | 'focusY' | 'zoom' | 'duration'>> & { callout?: null };
 
 const TARGET_SHOT = 3.4; // seconds; Shorts retention drops on static holds, so long sections get 2-3 cuts
+const SHORT_CLIP_SHOT = 2.2, LONGFORM_CLIP_SHOT = 3.5; // with real motion footage (references cut every 0.5–1.6 s)
 const LONGFORM_SHOT = 6.5; // documentary pacing: a still can hold longer when the narration explains it
 // ponytail: fixed budget — every CC BY image must be credited in a 5,000-character YouTube description (~130 chars per
 // credit line beside sources and copy). Public-domain images are free of it; compute from the real description if it binds.
@@ -69,16 +71,19 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
   let splitUsed = false, sectionTransition = 0, reframes = 0;
   const long = story.format === 'longform', target = long ? LONGFORM_SHOT : TARGET_SHOT;
   const credited = new Set<string>(), maxCredited = long ? LONGFORM_MAX_CREDITED : Infinity;
-  const lastShotOf = (i: number, k: number) => i === n - 1 && k === Math.max(1, Math.min(8, Math.round((times[i].end - times[i].start) / target))) - 1;
+  const clipUses = new Map<string, number>(); // how many shots already cut from each clip
   const entity = String(fx.entity || story.research?.entity || story.title || '');
 
   for (let i = 0; i < n; i++) {
     const sec = sc.sections[i], { start, end } = times[i], dur = end - start;
     const purpose: Shot['purpose'] = i === 0 ? 'hook' : i === n - 1 ? 'payoff' : COMPARE.test(sec.narration) ? 'comparison' : i % 2 ? 'context' : 'detail';
-    const ranked = fx.candidates.filter((c: any) => c.section === i && usable(c)).sort((a: any, b: any) => rankOf(b) - rankOf(a));
+    const ranked = fx.candidates.filter((c: any) => c.section === i && usable(c) && !c.broll).sort((a: any, b: any) => rankOf(b) - rankOf(a));
     const chosen = fx.candidates.find((c: any) => c.id === fx.selection?.[i]);
     const pool = usable(chosen) ? [chosen, ...ranked.filter((c: any) => c.id !== chosen.id)] : ranked;
-    const count = Math.max(1, Math.min(8, Math.round(dur / target)));
+    // Real clips carry faster cutting (several cuts per clip); stills need time for the camera move to read.
+    const hasClips = pool.some((c: any) => c.kind === 'video');
+    const pace = hasClips ? (long ? LONGFORM_CLIP_SHOT : SHORT_CLIP_SHOT) : target;
+    const count = Math.max(1, Math.min(long ? 12 : 10, Math.round(dur / pace)));
     // Hook: a fast first cut (≤2.4 s) on the strongest image, then the rest of the section.
     const lens = i === 0 && count > 1 ? [Math.min(2.4, dur * 0.4), ...Array(count - 1).fill((dur - Math.min(2.4, dur * 0.4)) / (count - 1))] : Array(count).fill(dur / count);
     const nums = numbersIn(sec.narration).filter(x => verifiedNums.has(x));
@@ -94,8 +99,10 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
       // Out of new media: the picture shown longest ago, so unavoidable repeats are spread as far apart as possible.
       const stalest = [...pool].filter((c: any) => mediaKey(c) !== prevMedia && (!needsCredit(c) || credited.has(mediaKey(c)) || credited.size < maxCredited)).sort((a: any, b: any) => (lastUse.get(mediaKey(a)) ?? -1) - (lastUse.get(mediaKey(b)) ?? -1))[0];
       // Still nothing (budget spent, section pool exhausted): reuse an affordable picture from any section.
-      const anywhere = stalest ? null : fx.candidates.filter((c: any) => usable(c) && mediaKey(c) !== prevMedia && (!needsCredit(c) || credited.has(mediaKey(c)))).sort((a: any, b: any) => (lastUse.get(mediaKey(a)) ?? -1) - (lastUse.get(mediaKey(b)) ?? -1))[0];
-      const pick = fresh || stalest || anywhere || pool[0] || null;
+      const anywhere = stalest ? null : fx.candidates.filter((c: any) => usable(c) && !c.broll && mediaKey(c) !== prevMedia && (!needsCredit(c) || credited.has(mediaKey(c)))).sort((a: any, b: any) => (lastUse.get(mediaKey(a)) ?? -1) - (lastUse.get(mediaKey(b)) ?? -1))[0];
+      // Long-form: one moving atmosphere shot mid-section (never the chapter opener) breaks the run of stills.
+      const broll = long && count >= 3 && k === Math.floor(count / 2) ? fx.candidates.find((c: any) => c.section === i && c.broll && usable(c) && !used.has(mediaKey(c))) : null;
+      const pick = broll || fresh || stalest || anywhere || pool[0] || null;
       if (pick) { used.add(mediaKey(pick)); lastUse.set(mediaKey(pick), shots.length); if (needsCredit(pick)) credited.add(mediaKey(pick)); }
       const reframe = !!pick && !fresh;
       let layout: Shot['layout'] = pick ? 'full' : 'card', secondaryId: string | null = null;
@@ -108,7 +115,7 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
       const still = pick?.kind !== 'video';
       // Motion: the opening shot pushes in (energy), the final shot pulls out (reveal); between them the
       // moves rotate so consecutive shots never repeat the same direction.
-      const motion: Motion = !still ? 'static' : i === 0 && k === 0 ? 'push-in' : lastShotOf(i, k) ? 'pull-out' : (['pan-left', 'push-in', 'pan-right', 'pull-out'] as Motion[])[shots.length % 4];
+      const motion: Motion = !still ? 'static' : i === 0 && k === 0 ? 'push-in' : i === n - 1 && k === count - 1 ? 'pull-out' : (['pan-left', 'push-in', 'pan-right', 'pull-out'] as Motion[])[shots.length % 4];
       // Re-framed repeats crop a different region (detail shot) so the viewer sees new information.
       const [rfx, rfy] = REFRAMES[reframes % REFRAMES.length]; if (reframe) reframes++;
       const lastShot = i === n - 1 && k === count - 1;
@@ -136,6 +143,7 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
         // Long-form opens each section with a chapter card, so its figure callout lands on the second shot.
         callout: k === (long ? 1 : 0) && figure && i > 0 ? { text: figure, label: String(sec.heading || '').toUpperCase().slice(0, 24) } : i === 0 && k === 0 && entity ? { text: entity.toUpperCase().slice(0, 28), label: '' } : null,
         edited: [],
+        ...(pick?.kind === 'video' ? (() => { const u = clipUses.get(mediaKey(pick)) || 0; clipUses.set(mediaKey(pick), u + 1); return u ? { clipStart: +(((pick.clipStart || 0) + u * 2.7) % Math.max(1, (pick.duration || 10) - lens[k])).toFixed(2) } : {}; })() : {}),
       });
       t += lens[k];
     }
