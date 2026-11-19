@@ -429,6 +429,7 @@ app.get('/api/acceptance', h(() => acceptanceRuns()));
 // ---- Autonomous Mode
 app.get('/api/resources', h(() => import('./resources').then(m => m.snapshot())));
 app.get('/api/ai/duplicates', h(() => import('./llm').then(m => m.duplicateCalls())));
+app.get('/api/monetization', h(req => import('./monetization').then(m => m.monetization(req.query.force === '1'))));
 // AI Command Center
 app.post('/api/assistant', h(req => import('./assistant').then(m => m.ask(String(req.body?.message || ''), req.body?.conversationId ? String(req.body.conversationId) : undefined))));
 app.get('/api/assistant', h(() => import('./assistant').then(m => m.conversations())));

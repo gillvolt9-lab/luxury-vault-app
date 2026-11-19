@@ -57,3 +57,8 @@ test('command center executes real tools in a loop, keeps history, and has no pu
   assert.match(bad.answer, /unknown action/);
   assert.ok(!Object.keys(TOOLS).some(t => /publish|delete|setting|upload/.test(t)), 'no dangerous tools exist');
 });
+
+test('monetization pace maths: days to a threshold, or none at a zero pace', async () => {
+  const { daysTo } = await import('../src/server/monetization');
+  assert.equal(daysTo(100, 1000, 2), 450); assert.equal(daysTo(1200, 1000, 0), 0); assert.equal(daysTo(100, 1000, 0), null);
+});

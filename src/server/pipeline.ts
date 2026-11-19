@@ -284,7 +284,7 @@ export async function script(story: Doc, report: Report) {
 Subject: ${story.research?.entity || story.title}. Angle: ${story.angle || story.research?.angle}.
 Use ONLY these verified facts (do not invent numbers):\n- ${facts.join('\n- ')}
 Voice: sophisticated, cinematic, precise; no hype words. Never use: ${s.brand.bannedPhrases.join('; ')}.
-Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${story.hookStyle ? `written as a ${story.hookStyle} hook` : 'a question or striking statement'}","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"1-3 sentences","visual":"what is on screen","query":"specific footage search e.g. 'Patek Philippe 5270 dial close-up'"}],"ending":"1-2 sentences with a closing prompt"}. 3-5 sections.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`, { storyId: story.id, temperature: 0.8, task: 'script' });
+Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${story.hookStyle ? `written as a ${story.hookStyle} hook` : 'a question or striking statement'}","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"1-3 sentences","visual":"what is on screen","query":"specific footage search e.g. 'Patek Philippe 5270 dial close-up'"}],"ending":"one short line that asks the viewer to follow for the next story from the vault (subscribers are the channel's main bottleneck; 0.3% of viewers subscribe) — specific, in the channel voice, no begging"}. 3-5 sections.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`, { storyId: story.id, temperature: 0.8, task: 'script' });
   if (!out.hook || !Array.isArray(out.sections) || !out.sections.length) throw new Error('Model returned an incomplete script');
   report(70, 'Analyzing structure');
   let analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' '), ...analysisOpts(story) });
@@ -963,6 +963,14 @@ export async function qc(story: Doc, report: Report) {
     const credited = !!story.package?.description?.includes(r.music.title);
     add('Rights', 'Music rights', m?.rights === 'cleared' && (credited || /cc0|public domain|owned/i.test(m?.license || '')) ? 'pass' : 'fail', m ? `“${m.title}” — ${m.license}${credited ? ', credited in description' : ' — not credited in description'}` : 'Music asset missing from library', r.music, 10);
   }
+  // YouTube Partner Program review refuses "image slideshows, templated storylines" (channel monetization policies):
+  // measure how much of the runtime is real motion footage rather than moving stills.
+  if (r.scenes?.length) {
+    const total = r.scenes.reduce((a: number, x: any) => a + (x.duration || 0), 0) || 1;
+    const motion = r.scenes.filter((x: any) => x.sourceKind === 'video').reduce((a: number, x: any) => a + (x.duration || 0), 0) / total;
+    const need = isLongform(story) ? 0.2 : 0.4;
+    add('Originality', 'Motion footage (slideshow risk)', motion >= need ? 'pass' : 'warn', `${Math.round(motion * 100)}% of the runtime is real video footage (target ${Math.round(need * 100)}%)${motion < need ? ' — mostly moving stills reads as an "image slideshow", which YouTube refuses for monetization' : ''}`, undefined, 6);
+  }
   // Pacing: Shorts lose viewers on long static holds; long-form is documentary pacing (stills may hold while the
   // narration explains them, but none should sit still for over 12 s). Measured from the rendered shot list.
   if (r.shotCount) {
@@ -1050,7 +1058,7 @@ export async function pkg(story: Doc, report: Report) {
     `You write YouTube metadata for the luxury channel "${s.brand.channelName}". Video: a ${r.profile === 'shorts' ? 'YouTube Short' : 'video'} about ${entity}.
 Script: ${narrationText(sc)}
 Verified facts (use only these, never invent numbers): ${facts.join(' | ')}
-${r.profile === 'shorts' ? `Rules (Shorts — this channel's own best performers, by views: ${topShortTitles().join(' | ') || 'none yet'}): match their style — lead with the famous owner or the subject, put the most striking VERIFIED figure in the title (e.g. "$6 MILLION"), one or two words in caps for punch (never the whole title), end with one fitting emoji (🤯 or 😳); <= 60 characters; never claim anything not in the script or facts.` : 'Rules: front-load the subject name; be specific and intriguing, not clickbait; no ALL CAPS; at most ONE emoji per title and only if it genuinely fits (most titles should have none); never claim anything not in the script.'}
+${r.profile === 'shorts' ? `Rules (Shorts — this channel's own best performers, by views: ${topShortTitles().join(' | ') || 'none yet'}): match their style — lead with the famous owner or the subject, put the most striking VERIFIED figure in the title (e.g. "$6 MILLION"), one or two words in caps for punch (never the whole title), end with one fitting emoji (🤯 or 😳); <= 60 characters; never claim anything not in the script or facts.` : 'Rules (long-form — found mainly through YouTube search, the only source of the watch hours that count for monetization): phrase titles the way people search, e.g. "Why the Bugatti La Voiture Noire Cost $18.7 Million", "The Untold Story of the Fabergé Imperial Eggs", "How Rolls-Royce Builds a Phantom"; full subject name first or right after Why/How; one verified figure when it fits; 50–65 characters; no ALL CAPS, no emoji; never claim anything not in the script.'}
 Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it works"}],"opening":"one engaging first line","learn":"1-2 sentences on what the viewer discovers","cta":"one short relevant call to action","hashtags":["3 to 5 specific hashtags without #"],"tags":["8 to 12 search phrases people would type, lowercase"]}`, { storyId: story.id, temperature: 0.7, task: 'package' });
   // Every figure shown to viewers (titles, thumbnail text, description) must come from verified research.
   const verifiedNums = new Set(numbersIn(verifiedClaims(story).join(' ')));
