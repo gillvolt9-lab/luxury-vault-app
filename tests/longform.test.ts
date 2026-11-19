@@ -184,3 +184,11 @@ test('a Short links the most related published documentary; none when nothing re
   assert.equal(relatedDocumentary({ title: 'Why one Fabergé egg sold for millions', category: 'Jewelry' } as any)?.videoId, 'DOC1');
   assert.equal(relatedDocumentary({ title: 'Gulfstream G700 interior', category: 'Aviation' } as any), null);
 });
+
+test('Shorts can be narrated by Orpheus (male voices), validated at the settings boundary', () => {
+  updateSettings({ voice: { shortsEngine: 'orpheus', shortsVoice: 'leo' } } as any);
+  assert.equal((getSettings().voice as any).shortsVoice, 'leo');
+  assert.throws(() => updateSettings({ voice: { shortsEngine: 'robot' } } as any), /shortsEngine/);
+  assert.throws(() => updateSettings({ voice: { shortsVoice: 'nobody' } } as any), /Unknown Orpheus voice/);
+  updateSettings({ voice: { shortsEngine: 'kokoro', shortsVoice: 'dan' } } as any);
+});

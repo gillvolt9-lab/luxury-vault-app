@@ -187,7 +187,8 @@ export async function discover(report: Report) {
 // ---------------------------------------------------------------- research
 export const isLongform = (story: Doc) => story.format === 'longform';
 /** Long-form scripts are judged on the long-form runtime window and only flag phrases repeated 4+ times (names recur over 1,000 words). */
-const analysisOpts = (story: Doc) => { if (!isLongform(story)) return {}; const r: any = getSettings().runner; return { wpm: measuredWpm(getSettings().voice.longformVoice || 'dan'), minSec: r.longformMinSec ?? 480, maxSec: r.longformMaxSec ?? 660, repeatMin: 4 }; };
+const shortsOrpheus = () => (getSettings().voice as any).shortsEngine === 'orpheus';
+const analysisOpts = (story: Doc) => { if (!isLongform(story)) return shortsOrpheus() ? { wpm: measuredWpm((getSettings().voice as any).shortsVoice || 'dan') } : {}; const r: any = getSettings().runner; return { wpm: measuredWpm(getSettings().voice.longformVoice || 'dan'), minSec: r.longformMinSec ?? 480, maxSec: r.longformMaxSec ?? 660, repeatMin: 4 }; };
 export async function research(story: Doc, report: Report) {
   const long = isLongform(story);
   report(5, 'Locating subject');
@@ -309,7 +310,7 @@ Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${
   }
   // Duration gate: fit the Short before any voice/footage/render work. Shorten by meaning (max 2 passes), never by
   // speeding the voice up; if it still doesn't fit, stop here with the numbers.
-  const maxSec = long ? (s.runner as any).longformMaxSec ?? 660 : s.runner.maxShortSec ?? 60, wpm = long ? measuredWpm(lv.longformVoice || 'dan') : measuredWpm();
+  const maxSec = long ? (s.runner as any).longformMaxSec ?? 660 : s.runner.maxShortSec ?? 60, wpm = long ? measuredWpm(lv.longformVoice || 'dan') : shortsOrpheus() ? measuredWpm(lv.shortsVoice || 'dan') : measuredWpm();
   let est = estimateNarrationSec(out, wpm);
   for (let attempt = 1; attempt <= 2 && est > maxSec; attempt++) {
     const target = Math.floor(((maxSec - 0.18 * (out.sections.length + 1)) / 60) * wpm * 0.95);
@@ -364,7 +365,7 @@ export async function voice(story: Doc, report: Report) {
   const dir = storyDir(story.id);
   const file = path.join(dir, `narration-v${version}.m4a`);
   const wav = path.join(dir, `narration-v${version}.wav`);
-  let provider: 'kokoro' | 'macos_say' | 'orpheus' = isLongform(story) ? 'orpheus' : s.voice.provider;
+  let provider: 'kokoro' | 'macos_say' | 'orpheus' = isLongform(story) || shortsOrpheus() ? 'orpheus' : s.voice.provider;
   let kk: Awaited<ReturnType<typeof kokoroSynthesize>> | null = null;
   let speed = s.voice.kokoroSpeed;
   let pacing: any = null;
@@ -382,16 +383,18 @@ export async function voice(story: Doc, report: Report) {
   };
   if (provider === 'orpheus') {
     // Long-form: local Orpheus only. If it is unavailable the job fails with the reason — never another voice.
-    const lv: any = s.voice, vName = lv.longformVoice || 'dan';
+    const lv: any = s.voice, vName = (isLongform(story) ? lv.longformVoice : lv.shortsVoice) || 'dan';
     report(10, `Orpheus ${vName} — synthesizing ${segments.length} sections locally (about 2× real time)`);
     try {
       const raw = await orpheusSynthesize(segments.map(t => applyPronunciations(t, s.pronunciations)), wav, vName, lv.orpheusModel || 'mlx-community/orpheus-3b-0.1-ft-4bit');
       kk = { ...raw, master: wav } as any;
-      await normalizeAudio(wav, file, lv.longformLufs ?? -16);
+      // A Short must stay under 60 s; Orpheus is not sped up (that would undo the natural delivery) — the script is shortened instead.
+      if (!isLongform(story) && raw.duration > 59.5) throw new JobError(`Narration ran ${raw.duration.toFixed(1)}s — over the 60 s Shorts limit; shorten the script`, 'quality');
+      await normalizeAudio(wav, file, isLongform(story) ? lv.longformLufs ?? -16 : s.voice.targetLufs);
       report(60, 'Aligning every word to the audio for caption timing');
       try { forced = await orpheusAlign(wav); kk = { ...kk!, words: forced.words }; }
       catch (e: any) { events.log('warn', 'voice', `Forced alignment unavailable (${e.message}) — captions use sentence-exact timing and QC will flag it`, story.id); }
-    } catch (e: any) { throw new JobError(`Orpheus narration failed: ${e.message} — long-form never falls back to another voice`, /not installed/.test(e.message) ? 'permanent' : 'transient'); }
+    } catch (e: any) { if (e instanceof JobError) throw e; throw new JobError(`Orpheus narration failed: ${e.message} — long-form never falls back to another voice`, /not installed/.test(e.message) ? 'permanent' : 'transient'); }
   }
   if (provider === 'kokoro') {
     try {
@@ -995,9 +998,9 @@ export async function qc(story: Doc, report: Report) {
   // ---- Mandatory production deliverables (each failure blocks publication) ----
   const tts = nar?.tts || { provider: nar?.provider || 'unknown', voice: nar?.voice };
   const wantVoice = s.voice.kokoroVoice;
-  if (isLongform(story)) {
-    const lvName = (s.voice as any).longformVoice || 'dan';
-    add('Voice', 'Long-form narrator', tts.provider === 'orpheus' && tts.voice === lvName ? 'pass' : 'fail', tts.provider === 'orpheus' ? `Orpheus ${tts.voice} (${tts.model})` : `Narration came from ${tts.provider} (${tts.voice}); long-form requires Orpheus ${lvName}`, tts, 15);
+  if (isLongform(story) || tts.provider === 'orpheus') {
+    const lvName = (isLongform(story) ? (s.voice as any).longformVoice : (s.voice as any).shortsVoice) || 'dan';
+    add('Voice', isLongform(story) ? 'Long-form narrator' : 'Shorts narrator (Orpheus)', tts.provider === 'orpheus' && tts.voice === lvName ? 'pass' : 'fail', tts.provider === 'orpheus' ? `Orpheus ${tts.voice} (${tts.model})` : `Narration came from ${tts.provider} (${tts.voice}); long-form requires Orpheus ${lvName}`, tts, 15);
   } else add('Voice', 'Kokoro voice used', tts.provider === 'kokoro' && tts.voice === wantVoice ? 'pass' : s.voice.requireKokoro ? 'fail' : 'warn', tts.provider === 'kokoro' ? `Kokoro ${tts.voice} (${tts.model}, v${tts.engineVersion}, ${tts.speed}×)` : `Narration came from ${tts.provider} (${tts.voice}), not Kokoro ${wantVoice}`, tts, 15);
   const al = nar?.alignment || {};
   add('Captions', 'Caption sync method', (al.method?.startsWith('kokoro') || al.method?.startsWith('forced alignment')) && al.matchedPct >= s.captions.minSyncPct ? 'pass' : al.uncertain ? 'warn' : 'fail', `${al.method || 'unknown'}${al.matchedPct != null ? ` — ${Math.round(al.matchedPct * 100)}% of script words matched to spoken word timestamps` : ''}`, al, 12);

@@ -54,6 +54,8 @@ export const DEFAULT_SETTINGS = {
   // Kokoro am_adam is the channel voice. macOS `say` is only a labelled, opt-in fallback (QC blocks it by default).
   voice: { provider: 'kokoro' as 'kokoro' | 'macos_say', kokoroVoice: 'am_adam', kokoroSpeed: 1.0, fallback: 'block' as 'block' | 'macos_say', voice: 'Daniel', rate: 175, targetLufs: -14, requireKokoro: true,
     // Long-form narration: local Orpheus (mlx-audio, Apache-2.0 weights) — no Kokoro and no silent fallback.
+    // Shorts narrator: 'orpheus' is the most human-sounding local voice (Kokoro's am_adam is graded F+ by Kokoro itself).
+    shortsEngine: 'kokoro' as 'kokoro' | 'orpheus', shortsVoice: 'dan',
     longformVoice: 'dan', orpheusModel: 'mlx-community/orpheus-3b-0.1-ft-4bit', longformLufs: -16 },
   captions: { shortsStyle: 'classic' as 'classic' | 'punchy', theme: 'gold' as 'gold' | 'white' | 'rose', wordsPerCaption: 4, maxChars: 26, burnIn: true, safeBottomPct: 22, safeTopPct: 12, safeRightPct: 14, fontSize: 64, font: 'Avenir Next Demi Bold', textColor: '#F5F5F5', highlightColor: '#E9C46A', highlight: true, panelOpacity: 0.45, minSyncPct: 0.85 },
   brand: {
@@ -119,6 +121,8 @@ export function updateSettings(patch: Partial<Record<keyof Settings, any>>): Set
     if (!Number.isFinite(v) || v < min || v > max) throw new Error(`${key} must be between ${min} and ${max}`);
     (r as any)[key] = v;
   }
+  if (!['kokoro', 'orpheus'].includes((cur.voice as any).shortsEngine)) throw new Error('shortsEngine must be kokoro or orpheus');
+  if (!['dan', 'leo', 'zac', 'tara', 'leah', 'jess', 'mia', 'zoe'].includes((cur.voice as any).shortsVoice)) throw new Error('Unknown Orpheus voice for Shorts');
   if (!['dan', 'leo', 'zac', 'tara', 'leah', 'jess', 'mia', 'zoe'].includes((cur.voice as any).longformVoice)) throw new Error('Unknown Orpheus voice');
   const l = cur.llm;
   const P = PROVIDER_IDS, TASK_IDS = ['research', 'script', 'package', 'analysis'];
