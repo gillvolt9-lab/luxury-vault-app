@@ -162,3 +162,18 @@ test('evergreen Shorts top up a dry inbox (≥3 usable pictures each) and stop a
   assert.ok(!made.some(x => x.topicSubject === 'Subject A'), 'too few pictures → skipped');
   updateSettings({ runner: { slots: ['10:00', '14:00', '18:00', '22:00'] } } as any);
 });
+
+test('topic top-up keeps generating rounds until the requested number exists, and stops after dry rounds', async () => {
+  const { topUpIdeas } = await import('../src/server/pipeline');
+  for (const s of docs.list('story').filter(x => x.status === 'idea')) docs.put('story', { id: s.id, status: 'archived' });
+  let round = 0;
+  const ask = (async () => ({ ideas: Array.from({ length: 4 }, (_, k) => ({ title: `Round ${round} subject ${k} explained in full`, subject: `R${round++}-${k}`, angle: 'a', category: 'Watches' })) })) as any;
+  assert.equal(await topUpIdeas('short', ask, (async () => ({ usable: 5 })) as any, 10), 10, 'three rounds of 4 capped at the 10 asked for');
+  assert.equal(await topUpIdeas('short', (async () => ({ ideas: [] })) as any, (async () => ({ usable: 5 })) as any, 20), 0, 'dry rounds stop instead of looping forever');
+});
+
+test('spectacle score rewards what this channel\'s audience watched: famous owner, price, record', async () => {
+  const { spectacleScore } = await import('../src/server/text');
+  assert.ok(spectacleScore("Lewis Hamilton Just Bought a $6 Million Ferrari") >= 0.7);
+  assert.equal(spectacleScore('Chanel Rue Cambon: Monogrammed Stitches'), 0);
+});

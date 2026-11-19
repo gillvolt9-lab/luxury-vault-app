@@ -331,7 +331,7 @@ function PlanReview({ days, onClose, onDone }: { days: number; onClose: () => vo
       <Button variant="ghost" onClick={onClose}>Cancel</Button>
       <Button variant="ghost" disabled={busy || !plan} onClick={() => load([...off])} title="Unticked ideas are replaced with other ideas">Regenerate</Button>
       <Button variant="primary" disabled={busy || !picks.length} onClick={approve}>Approve {picks.length} & start production</Button></>}>
-      {!plan ? <div className="skeleton h-40" /> : <div className="space-y-3">
+      {!plan ? <div className="space-y-2"><div className="text-[12.5px] text-ink-2">Finding topics for every empty Shorts and long-form slot — this can take a couple of minutes…</div><div className="skeleton h-40" /></div> : <div className="space-y-3">
         <div className="text-[12px] text-ink-2">{plan.summary.proposed} proposed ({plan.summary.longform} long-form) · {plan.summary.alreadyScheduled} already scheduled · {plan.summary.empty} slots without an idea · ~{plan.summary.productionHours} h production, ~{plan.summary.renderHours} h rendering ({plan.summary.effortFrom}) · upload limit {plan.summary.uploadsPerDayLimit}/day</div>
         <Segmented value={view} onChange={setView} options={[{ id: 'list', label: 'List' }, { id: 'calendar', label: 'Calendar' }]} />
         <div className="max-h-[52vh] overflow-auto pr-1">{view === 'list' ? plan.items.map(row) : byDay.map(([d, xs]: any) => <div key={d} className="mb-3"><div className="label mb-1">{new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</div>{xs.map(row)}</div>)}</div>

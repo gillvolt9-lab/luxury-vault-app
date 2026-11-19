@@ -77,6 +77,15 @@ export function evergreenScore(title: string) {
 }
 
 /** Score an idea 0-100 with an explanation per factor. */
+/** What this channel's audience watched (Aug–Sep 2026: 867 avg views vs 105 for catalogue-style news): a famous
+ *  owner, a big price and a superlative. 0–1 from the headline alone. */
+export function spectacleScore(title: string) {
+  const price = /\$\s?\d|\b\d+(\.\d+)?\s?(million|billion|m|bn)\b|£\s?\d|€\s?\d/i.test(title) ? 1 : 0;
+  const superlative = /\b(most expensive|record|one[- ]of[- ]one|only|first|largest|biggest|rarest|fastest|world'?s)\b/i.test(title) ? 1 : 0;
+  const owner = /\b[A-Z][a-z]+(\s[A-Z][a-z]+)?['’]s\b/.test(title) || /\b(bought|buys|owns|gifted|billionaire|celebrity)\b/i.test(title) ? 1 : 0;
+  return +((0.45 * price + 0.25 * superlative + 0.3 * owner)).toFixed(2);
+}
+
 export function scoreIdea(idea: { title: string; publishedAt?: string; category: string }, ctx: { recentCategories: string[]; maxCategoryShare: number }) {
   const hours = idea.publishedAt ? (Date.now() - Date.parse(idea.publishedAt)) / 36e5 : 999;
   const freshness = hours < 24 ? 1 : hours < 72 ? 0.75 : hours < 168 ? 0.5 : 0.25;
@@ -84,8 +93,9 @@ export function scoreIdea(idea: { title: string; publishedAt?: string; category:
   const lux = Math.min(1, Object.values(CATEGORIES).flat().filter(w => tokens(idea.title).includes(w)).length / 2);
   const share = ctx.recentCategories.length ? ctx.recentCategories.filter(c => c === idea.category).length / ctx.recentCategories.length : 0;
   const diversity = share > ctx.maxCategoryShare ? 0.2 : 1 - share;
-  const score = Math.round(100 * (0.25 * freshness + 0.25 * evergreen + 0.3 * lux + 0.2 * diversity));
-  return { score, factors: { freshness, evergreen, luxuryRelevance: lux, diversity, categoryShare: share } };
+  const spectacle = spectacleScore(idea.title);
+  const score = Math.round(100 * (0.15 * freshness + 0.15 * evergreen + 0.2 * lux + 0.15 * diversity + 0.35 * spectacle));
+  return { score, factors: { freshness, evergreen, luxuryRelevance: lux, diversity, categoryShare: share, spectacle } };
 }
 
 export const FILLERS = ['basically', 'actually', 'literally', 'really', 'very', 'just', 'simply', 'truly', 'kind of', 'sort of', 'you know', 'incredible', 'amazing', 'insane'];

@@ -73,6 +73,22 @@ export function proposePlan(days: number, now = new Date(), exclude: string[] = 
       productionHours: +((proposed.length * effortMin) / 60).toFixed(1), renderHours: +((proposed.length * renderMin) / 60 / lanes).toFixed(1), uploadsPerDayLimit: s.publishing.maxUploadsPerDay, effortFrom: effortMin ? 'median of past jobs' : 'no history yet' } };
 }
 
+/** Fill the period: generate topics until every free Shorts and long-form slot has an idea, then propose.
+ *  Anything still empty (providers rate-limited, nothing illustratable) is shown and discovery keeps looking. */
+export async function planWithTopics(days: number, now = new Date(), exclude: string[] = []) {
+  const { topUpIdeas } = await import('./pipeline');
+  const first = proposePlan(days, now, exclude);
+  for (const format of ['short', 'longform'] as Format[]) {
+    const empty = first.items.filter((i: any) => i.format === format && !i.storyId).length;
+    if (!empty) continue;
+    const ideas = docs.list('story').filter(x => x.status === 'idea' && !x.rejected && formatOf(x) === format).length;
+    await topUpIdeas(format, undefined, undefined, ideas + empty, Date.now() + 150_000).catch(e => events.log('warn', 'runner', `Topic generation for the plan: ${e.message}`));
+  }
+  const plan = proposePlan(days, now, exclude);
+  if (plan.summary.empty) jobs.enqueue('_system', 'discover');
+  return plan;
+}
+
 /** Start production for the approved items. Each is re-checked: still an idea, slot still free. Nothing is published. */
 export function applyPlan(planId: string, picks: { storyId: string; slot: string }[]) {
   const taken = new Set(docs.list('story').filter(x => x.slot && LIVE.concat('dry_run', 'published').includes(x.status)).map(x => x.slot));

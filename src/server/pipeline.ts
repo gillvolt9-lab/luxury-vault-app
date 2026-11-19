@@ -95,15 +95,27 @@ export const OFF_BRAND = /\b(heist|robbery|robbed|stolen|theft|thie(f|ves)|burgl
  *  footage can carry (long-form ≥6 sharp, cleared, exact pictures for 8–10 minutes; a Short ≥3). Long-form keeps two
  *  ideas per daily long-form slot; Shorts top up to three days of slots when news discovery runs dry. */
 export const topUpLongform = (ask = llmJson, probe = footageProbe) => topUpIdeas('longform', ask, probe);
-export async function topUpIdeas(format: 'short' | 'longform', ask = llmJson, probe = footageProbe) {
+/** Keep generating until `want` ideas of this format exist (default: 2 per long-form slot / 3 days of Shorts slots).
+ *  Rounds stop after 3 in a row add nothing (provider limits, no illustratable subjects) or the deadline passes. */
+export async function topUpIdeas(format: 'short' | 'longform', ask = llmJson, probe = footageProbe, wantOverride?: number, deadline = Date.now() + 120_000) {
+  let total = 0, dry = 0;
+  while (dry < 3 && Date.now() < deadline) {
+    const n = await topUpRound(format, ask, probe, wantOverride);
+    if (n < 0) break; // already enough
+    total += n; dry = n ? 0 : dry + 1;
+  }
+  return total;
+}
+
+async function topUpRound(format: 'short' | 'longform', ask: typeof llmJson, probe: typeof footageProbe, wantOverride?: number) {
   const s = getSettings(), long = format === 'longform';
-  const want = long ? 2 * ((s.runner as any).longformSlots?.length || 0) : 3 * s.runner.slots.length, minPics = long ? 6 : 3;
+  const want = wantOverride ?? (long ? 2 * ((s.runner as any).longformSlots?.length || 0) : 3 * s.runner.slots.length), minPics = long ? 6 : 3;
   const all = docs.list('story'), mine = (x: Doc) => (x.format === 'longform') === long;
   const have = all.filter(x => mine(x) && x.status === 'idea' && !x.rejected).length;
-  if (have >= want) return 0;
+  if (have >= want) return -1;
   const avoid = all.filter(mine).map(x => x.title).slice(0, 60);
   const r = await ask<{ ideas: { title: string; subject: string; angle: string; category: string }[] }>(
-    `You plan ${long ? '8–10 minute documentaries' : '45-second YouTube Shorts built on one surprising, verifiable fact'} for the luxury channel "${s.brand.channelName}" (topics: ${s.goals.topics.join(', ')}).\n` +
+    `You plan ${long ? '8–10 minute documentaries' : '25-35 second YouTube Shorts built on one surprising, verifiable fact — this channel\'s audience watches famous owners, big price tags and records (e.g. a celebrity\'s one-of-one car, a record auction price)'} for the luxury channel "${s.brand.channelName}" (topics: ${s.goals.topics.join(', ')}).\n` +
     `Propose ${Math.min(long ? 8 : 12, (want - have) * 2)} evergreen subjects: each one specific, iconic and well documented (it has its own Wikipedia article), with a real story — history, makers, records, provenance. No news, no listicles, no people's private lives.\n` +
     `Avoid these existing titles: ${avoid.join(' | ') || 'none'}.\n` +
     `Return JSON {"ideas":[{"title": a compelling documentary title, "subject": the exact subject name as Wikipedia titles it, "angle": one sentence, "category": one of Watches, Automotive, Travel, Yachts, Jewelry, Fashion, Real Estate, Lifestyle}]}`,
@@ -127,6 +139,11 @@ export const DISCOVER_ANGLES = ['unveiled', 'launch', 'record', 'auction', 'firs
 export const discoverQueries = (topic: string, round: number) => [0, 1].map(k => `${topic} ${DISCOVER_ANGLES[(round * 2 + k) % DISCOVER_ANGLES.length]} when:7d`);
 const ANGLES: Record<string, string[]> = { Automotive: ['exterior', 'interior', 'wheel', 'engine', 'driving'], Watches: ['dial close up', 'on wrist', 'movement'], Yachts: ['aerial', 'deck', 'interior'], Travel: ['aerial', 'interior', 'pool'], 'Real Estate': ['aerial', 'interior', 'pool'], Jewelry: ['close up', 'detail'], Fashion: ['runway', 'detail'] };
 const BROLL: Record<string, string> = { Jewelry: 'gold jewelry macro', Watches: 'watch mechanism macro', Automotive: 'sports car night drive', Yachts: 'yacht ocean aerial', Travel: 'luxury hotel lobby', 'Real Estate': 'luxury mansion interior', Fashion: 'fashion atelier fabric', Lifestyle: 'champagne pour slow motion' };
+/** This channel's highest-viewed public Shorts titles — the style reference for new Shorts packaging (real data only). */
+export function topShortTitles(n = 8): string[] {
+  return docs.list('ytvideo').filter(v => v.privacyStatus === 'public' && (v.durationSec ?? 99) <= 60 && v.stats?.views > 0)
+    .sort((a, b) => b.stats.views - a.stats.views).slice(0, n).map(v => String(v.title).replace(/\s#.*$/, '').trim());
+}
 export async function discover(report: Report) {
   const s = getSettings();
   const all = docs.list('story', undefined, { archived: true }); // archived news must not be rediscovered
@@ -263,7 +280,7 @@ export async function script(story: Doc, report: Report) {
   report(15, 'Drafting script');
   const long = isLongform(story), lv: any = s.voice;
   const out = await llmJson<any>(long ? longformScriptPrompt(story, facts, s, prev) : 
-    `Write a ${s.runner.format === 'landscape' ? '60-90 second' : '35-50 second YouTube Short'} luxury video script for the channel "${s.brand.channelName}".
+    `Write a ${s.runner.format === 'landscape' ? '60-90 second' : '25-35 second YouTube Short (this channel\'s best Shorts run 18-33 s; the first sentence must state the most striking verified figure or who owns it)'} luxury video script for the channel "${s.brand.channelName}".
 Subject: ${story.research?.entity || story.title}. Angle: ${story.angle || story.research?.angle}.
 Use ONLY these verified facts (do not invent numbers):\n- ${facts.join('\n- ')}
 Voice: sophisticated, cinematic, precise; no hype words. Never use: ${s.brand.bannedPhrases.join('; ')}.
@@ -1033,7 +1050,7 @@ export async function pkg(story: Doc, report: Report) {
     `You write YouTube metadata for the luxury channel "${s.brand.channelName}". Video: a ${r.profile === 'shorts' ? 'YouTube Short' : 'video'} about ${entity}.
 Script: ${narrationText(sc)}
 Verified facts (use only these, never invent numbers): ${facts.join(' | ')}
-Rules: front-load the subject name; be specific and intriguing, not clickbait; no ALL CAPS; at most ONE emoji per title and only if it genuinely fits (most titles should have none); never claim anything not in the script.
+${r.profile === 'shorts' ? `Rules (Shorts — this channel's own best performers, by views: ${topShortTitles().join(' | ') || 'none yet'}): match their style — lead with the famous owner or the subject, put the most striking VERIFIED figure in the title (e.g. "$6 MILLION"), one or two words in caps for punch (never the whole title), end with one fitting emoji (🤯 or 😳); <= 60 characters; never claim anything not in the script or facts.` : 'Rules: front-load the subject name; be specific and intriguing, not clickbait; no ALL CAPS; at most ONE emoji per title and only if it genuinely fits (most titles should have none); never claim anything not in the script.'}
 Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it works"}],"opening":"one engaging first line","learn":"1-2 sentences on what the viewer discovers","cta":"one short relevant call to action","hashtags":["3 to 5 specific hashtags without #"],"tags":["8 to 12 search phrases people would type, lowercase"]}`, { storyId: story.id, temperature: 0.7, task: 'package' });
   // Every figure shown to viewers (titles, thumbnail text, description) must come from verified research.
   const verifiedNums = new Set(numbersIn(verifiedClaims(story).join(' ')));

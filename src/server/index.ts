@@ -208,9 +208,9 @@ app.get('/api/runner', h(() => {
   };
 }));
 // Registered before /api/runner/:action, which would otherwise catch "plan-week" and reject it as unknown.
-app.post('/api/runner/plan-week', h(() => import('./weekplan').then(m => m.planWeek())));
+app.post('/api/runner/plan-week', h(() => import('./weekplan').then(async m => { await m.planWithTopics(7); return m.planWeek(); })));
 // Plan 7 / 14 / 21 / 30 days: a proposal to review (nothing changes), then approval of the chosen items.
-app.post('/api/runner/plan', h(req => import('./weekplan').then(m => m.proposePlan(Number(req.body?.days), new Date(), Array.isArray(req.body?.exclude) ? req.body.exclude.map(String).slice(0, 500) : []))));
+app.post('/api/runner/plan', h(req => import('./weekplan').then(m => m.planWithTopics(Number(req.body?.days), new Date(), Array.isArray(req.body?.exclude) ? req.body.exclude.map(String).slice(0, 500) : []))));
 app.post('/api/runner/plan/apply', h(req => {
   const items = req.body?.items;
   if (!Array.isArray(items) || !items.length || items.length > 300) throw new Error('items: 1–300 {storyId, slot} required');
