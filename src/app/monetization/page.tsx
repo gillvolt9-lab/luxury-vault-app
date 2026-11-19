@@ -17,7 +17,7 @@ export default function MonetizationPage() {
           { label: 'Shorts views (last 90 days)', now: d.now.shortsViews90, target: d.thresholds.shortsViews90, pace: `${n(d.pace.shortsViewsPerDay)}/day (needs ${n(d.neededPerDay.shortsViews)}/day)`, days: d.daysAtCurrentPace.shortsViews, note: 'path B — rolling window' },
         ];
         return <div className="space-y-4">
-          <Card title="YouTube Partner Program — ad revenue" subtitle={`Measured ${fmt.ago(d.at)} · 1,000 subscribers plus path A or path B`} actions={<ActionButton size="sm" variant="ghost" action={() => api('/api/monetization?force=1')} onDone={q.reload}>Refresh now</ActionButton>}>
+          <Card title="YouTube Partner Program — ad revenue" subtitle={`Measured ${fmt.ago(d.at)}${d.stale ? ` (stale — YouTube Analytics unreachable: ${d.staleReason})` : ''} · 1,000 subscribers plus path A or path B`} actions={<ActionButton size="sm" variant="ghost" action={() => api('/api/monetization?force=1')} onDone={q.reload}>Refresh now</ActionButton>}>
             <div className="space-y-4">{rows.map(r => (
               <div key={r.label}>
                 <div className="flex justify-between text-[12.5px]"><span>{r.label} <span className="text-ink-3">· {r.note}</span></span><span className="tabular">{n(r.now)} / {n(r.target)}</span></div>

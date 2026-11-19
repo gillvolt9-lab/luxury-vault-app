@@ -16,6 +16,12 @@ export const daysTo = (now: number, target: number, perDay: number) => now >= ta
 export async function monetization(force = false) {
   const cached = kv.get('monetization_cache', null as any);
   if (!force && cached && Date.now() - Date.parse(cached.at) < 30 * 60_000) return cached;
+  try { return await measure(); }
+  // A YouTube Analytics outage shows the last real reading, marked stale — never invented numbers.
+  catch (e: any) { if (cached) return { ...cached, stale: true, staleReason: e.message }; throw e; }
+}
+
+async function measure() {
   if (!youtubeStatus().connected) throw new Error('Connect YouTube to track monetization');
   const today = day(0);
   // Long-form watch hours (12 months) and Shorts views (90 days) split by content type, as YouTube counts them.
