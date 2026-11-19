@@ -214,3 +214,12 @@ test('real clips cut faster and several shots come from one clip at later start 
   const v1 = withClips.filter(s => s.candidateId === 'v1-0');
   assert.ok(v1.length >= 2 && new Set(v1.map(s => s.clipStart ?? 0)).size === v1.length, 'each cut from the same clip starts at a different point');
 });
+
+test('Shorts put a real clip of the subject or brand on the second shot of a section instead of another still', () => {
+  const one = { ...script, sections: [{ heading: 'S', narration: 'The Zephyr Tourbillon in detail. '.repeat(3), query: 'Zephyr Tourbillon' }] };
+  const n1 = { version: 1, duration: 12, segments: [{ start: 0, end: 2 }, { start: 2, end: 10 }, { start: 10, end: 12 }] };
+  const cands = [cand('a-0', 0), cand('b-0', 0), cand('c-0', 0), { ...cand('v-0', 0, 'brand', 'video'), duration: 12, downloadUrl: 'https://x/v.mp4' }];
+  const shots = planShots({ id: 'mo', footage: { entity: ENTITY, candidates: cands, selection: {} } } as any, one, n1, new Set());
+  assert.equal(shots[0].candidateId, 'a-0', 'opener stays the exact subject');
+  assert.equal(shots[1].candidateId, 'v-0', 'second shot is real motion');
+});

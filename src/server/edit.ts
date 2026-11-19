@@ -102,7 +102,10 @@ export function planShots(story: Doc, sc: any, nar: any, verifiedNums: Set<strin
       const anywhere = stalest ? null : fx.candidates.filter((c: any) => usable(c) && !c.broll && mediaKey(c) !== prevMedia && (!needsCredit(c) || credited.has(mediaKey(c)))).sort((a: any, b: any) => (lastUse.get(mediaKey(a)) ?? -1) - (lastUse.get(mediaKey(b)) ?? -1))[0];
       // Long-form: one moving atmosphere shot mid-section (never the chapter opener) breaks the run of stills.
       const broll = long && count >= 3 && k === Math.floor(count / 2) ? fx.candidates.find((c: any) => c.section === i && c.broll && usable(c) && !used.has(mediaKey(c))) : null;
-      const pick = broll || fresh || stalest || anywhere || pool[0] || null;
+      // Shorts: averaged 18 % real motion (YouTube refuses "image slideshows"). The second shot of a section uses a real
+      // clip of the subject or brand when one exists; the opener stays the exact subject.
+      const clip = !long && !broll && k === 1 && count >= 2 && (fresh || stalest)?.kind !== 'video' ? pool.find((c: any) => c.kind === 'video' && ['exact', 'brand'].includes(c.subject) && !used.has(mediaKey(c))) : null;
+      const pick = broll || clip || fresh || stalest || anywhere || pool[0] || null;
       if (pick) { used.add(mediaKey(pick)); lastUse.set(mediaKey(pick), shots.length); if (needsCredit(pick)) credited.add(mediaKey(pick)); }
       const reframe = !!pick && !fresh;
       let layout: Shot['layout'] = pick ? 'full' : 'card', secondaryId: string | null = null;

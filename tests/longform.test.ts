@@ -177,3 +177,10 @@ test('spectacle score rewards what this channel\'s audience watched: famous owne
   assert.ok(spectacleScore("Lewis Hamilton Just Bought a $6 Million Ferrari") >= 0.7);
   assert.equal(spectacleScore('Chanel Rue Cambon: Monogrammed Stitches'), 0);
 });
+
+test('a Short links the most related published documentary; none when nothing relates', async () => {
+  const { relatedDocumentary } = await import('../src/server/pipeline');
+  docs.put('story', { status: 'published', format: 'longform', category: 'Jewelry', title: 'The Fabergé Imperial Easter Eggs', research: { entity: 'Fabergé egg' }, publication: { videoId: 'DOC1', processing: 'processed' } });
+  assert.equal(relatedDocumentary({ title: 'Why one Fabergé egg sold for millions', category: 'Jewelry' } as any)?.videoId, 'DOC1');
+  assert.equal(relatedDocumentary({ title: 'Gulfstream G700 interior', category: 'Aviation' } as any), null);
+});

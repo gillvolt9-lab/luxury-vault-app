@@ -140,6 +140,16 @@ export const discoverQueries = (topic: string, round: number) => [0, 1].map(k =>
 const ANGLES: Record<string, string[]> = { Automotive: ['exterior', 'interior', 'wheel', 'engine', 'driving'], Watches: ['dial close up', 'on wrist', 'movement'], Yachts: ['aerial', 'deck', 'interior'], Travel: ['aerial', 'interior', 'pool'], 'Real Estate': ['aerial', 'interior', 'pool'], Jewelry: ['close up', 'detail'], Fashion: ['runway', 'detail'] };
 const BROLL: Record<string, string> = { Jewelry: 'gold jewelry macro', Watches: 'watch mechanism macro', Automotive: 'sports car night drive', Yachts: 'yacht ocean aerial', Travel: 'luxury hotel lobby', 'Real Estate': 'luxury mansion interior', Fashion: 'fashion atelier fabric', Lifestyle: 'champagne pour slow motion' };
 /** This channel's highest-viewed public Shorts titles — the style reference for new Shorts packaging (real data only). */
+/** The channel's published, processed documentary closest to this story (shared subject words, else same category). */
+export function relatedDocumentary(story: Doc): { title: string; videoId: string } | null {
+  const words = (t: string) => new Set(subjectTokens(t).filter(w => w.length > 3));
+  const mine = words(`${story.research?.entity || ''} ${story.title}`);
+  const docsOut = docs.list('story', undefined, { archived: true }).filter(s => s.format === 'longform' && s.publication?.videoId && s.publication.processing !== 'failed' && s.status !== 'archived');
+  const ranked = docsOut.map(s => ({ s, overlap: [...words(`${s.research?.entity || ''} ${s.title}`)].filter(w => mine.has(w)).length, same: s.category === story.category })).sort((a, b) => b.overlap - a.overlap || +b.same - +a.same);
+  const best = ranked.find(x => x.overlap > 0 || x.same);
+  return best ? { title: best.s.package?.title || best.s.title, videoId: best.s.publication.videoId } : null;
+}
+
 export function topShortTitles(n = 8): string[] {
   return docs.list('ytvideo').filter(v => v.privacyStatus === 'public' && (v.durationSec ?? 99) <= 60 && v.stats?.views > 0)
     .sort((a, b) => b.stats.views - a.stats.views).slice(0, n).map(v => String(v.title).replace(/\s#.*$/, '').trim());
@@ -480,7 +490,7 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   // Real motion footage of the subject itself (Pexels has real cars, hotels, watches); judged like any candidate.
   // Long-form covers the subject from every angle like a real car/watch/yacht film (exterior, interior, details…):
   // one search per angle, de-duplicated. Each clip is still judged on whether it shows the subject.
-  const angles = isLongform(story) ? ['', ...(ANGLES[story.category] || [])] : [''];
+  const angles = ['', ...(ANGLES[story.category] || []).slice(0, isLongform(story) ? 9 : 2)]; // Shorts: two extra angles for real motion
   const pexelsSubject = [...new Map((await Promise.all(angles.map(a => pexelsVideos(`${searchName}${a ? ` ${a}` : ''}`, orientation, a ? 6 : 15).then(r => r.items).catch(e => { unavailable.push(`Pexels error: ${e.message}`); return [] as any[]; })))).flat().map((v: any) => [v.id, v])).values()];
   const commonsVideo = (await commonsSearch(searchName, 6, 'video').catch(() => [])).filter(v => (v.bytes || 0) < 200e6 && (v.duration || 0) >= 3);
   for (const i of sections) {
@@ -1083,8 +1093,11 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
   const shortUrl = (c: any) => { const m = /^cm-(\d+)/.exec(c.id || ''); return c.source === 'wikimedia' && m ? `https://commons.wikimedia.org/?curid=${m[1]}` : c.pageUrl; };
   const credits = [...new Map(used.map((c: any) => [c.pageUrl || c.title, `• ${c.title} — ${String(c.author || 'unknown').slice(0, 40)}, ${c.license || c.source}${shortUrl(c) ? ` ${shortUrl(c)}` : ''}`])).values()];
   if (r.music && !/owned/i.test(r.music.license || '')) credits.push(`• Music: “${r.music.title}” by ${r.music.author || 'unknown'} — ${r.music.license}${r.music.sourceUrl ? ` (${r.music.sourceUrl})` : ''}`);
+  // Shorts send viewers to a documentary: long-form is the only source of the watch hours monetization needs.
+  const doc = r.profile === 'shorts' ? relatedDocumentary(story) : null;
   const description = [
     ...[meta.opening, meta.learn, meta.cta].filter(t => t && !unverified(t).length),
+    doc ? `▶ Full documentary: ${doc.title} — https://youtu.be/${doc.videoId}` : '',
     sources.length ? `Sources:\n${sources.join('\n')}` : '',
     credits.length ? `Visual credits:\n${credits.join('\n')}` : '',
     `Narration: AI voice (${({ orpheus: 'Orpheus', kokoro: 'Kokoro', macos_say: 'macOS' } as Record<string, string>)[story.narrations?.[0]?.provider] || 'synthetic'}). Script researched and reviewed before publishing.`,
