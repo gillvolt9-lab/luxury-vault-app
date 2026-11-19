@@ -27,7 +27,7 @@ export type Shot = {
 export type ShotEdit = Partial<Pick<Shot, 'candidateId' | 'motion' | 'transition' | 'focusX' | 'focusY' | 'zoom' | 'duration'>> & { callout?: null };
 
 const TARGET_SHOT = 3.4; // seconds; Shorts retention drops on static holds, so long sections get 2-3 cuts
-const SHORT_CLIP_SHOT = 2.2, LONGFORM_CLIP_SHOT = 3.5; // with real motion footage (references cut every 0.5–1.6 s)
+const SHORT_CLIP_SHOT = 2.2, LONGFORM_CLIP_SHOT = 2.8; // with real motion footage (references cut every 0.5–1.6 s)
 const LONGFORM_SHOT = 6.5; // documentary pacing: a still can hold longer when the narration explains it
 // ponytail: fixed budget — every CC BY image must be credited in a 5,000-character YouTube description (~130 chars per
 // credit line beside sources and copy). Public-domain images are free of it; compute from the real description if it binds.

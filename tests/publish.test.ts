@@ -8,22 +8,33 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 
 const calls: string[] = [];
-let mode: 'ok' | 'lost-response' | 'invalid-grant' = 'ok';
+let mode: 'ok' | 'lost-response' | 'invalid-grant' | 'drop-midway' = 'ok';
 let completed = false;
+// Resumable-session state, as YouTube keeps it: bytes received so far; the video's processing state afterwards.
+let received = 0, dropped = false, ytUpload = 'uploaded', ytProblem: string | null = null;
+const got: Buffer[] = [];
 const server = http.createServer((req, res) => {
-  let body = ''; req.on('data', d => (body += d)); req.on('end', () => {
+  let body = ''; const raw: Buffer[] = []; req.on('data', d => { body += d; raw.push(d); }); req.on('end', () => {
     calls.push(`${req.method} ${req.url!.split('?')[0]}`);
     const json = (code: number, o: any, h: any = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...h }); res.end(JSON.stringify(o)); };
     if (req.url!.startsWith('/token')) return mode === 'invalid-grant' ? json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' }) : json(200, { access_token: 'ya29.mock', expires_in: 3600 });
     if (req.url!.startsWith('/upload/youtube/v3/videos')) { const meta = JSON.parse(body); (server as any).lastMeta = meta; return json(200, {}, { Location: `http://127.0.0.1:${(server.address() as AddressInfo).port}/session/1` }); }
     if (req.url!.startsWith('/session/1')) {
-      if (req.headers['content-range']?.startsWith('bytes */')) return completed ? json(200, { id: 'vid123', status: { privacyStatus: 'private', publishAt: (server as any).lastMeta.status.publishAt } }) : (res.writeHead(308), res.end());
+      const done = () => json(200, { id: 'vid123', status: { privacyStatus: 'private', publishAt: (server as any).lastMeta.status.publishAt } });
+      const partial = () => { res.writeHead(308, received ? { Range: `bytes=0-${received - 1}` } : {}); res.end(); };
+      const cr = String(req.headers['content-range'] || '');
+      if (cr.startsWith('bytes */')) return completed ? done() : partial();
+      const [, a, b, size] = (/bytes (\d+)-(\d+)\/(\d+)/.exec(cr) || []).map(Number);
+      if (mode === 'drop-midway' && a > 0 && !dropped) { dropped = true; req.socket.destroy(); return; } // connection lost mid-file
+      if (a !== received) return partial(); // out-of-order chunk: tell the client where we are
+      got.push(Buffer.concat(raw)); received = b + 1;
+      if (received < size) return partial();
       completed = true;
       if (mode === 'lost-response') { req.socket.destroy(); return; }
-      return json(200, { id: 'vid123', status: { privacyStatus: 'private', publishAt: (server as any).lastMeta.status.publishAt } });
+      return done();
     }
     if (req.url!.startsWith('/upload/youtube/v3/thumbnails')) return json(200, {});
-    if (req.url!.startsWith('/youtube/v3/videos')) return json(200, { items: [{ id: 'vid123', snippet: { title: 't', publishedAt: null, thumbnails: {} }, status: { privacyStatus: 'private', uploadStatus: 'uploaded', publishAt: (server as any).lastMeta?.status?.publishAt }, statistics: {} }] });
+    if (req.url!.startsWith('/youtube/v3/videos')) return json(200, { items: [{ id: 'vid123', snippet: { title: 't', publishedAt: null, thumbnails: {} }, status: { privacyStatus: 'private', uploadStatus: ytUpload, ...(ytProblem ? { failureReason: ytProblem } : {}), publishAt: (server as any).lastMeta?.status?.publishAt }, processingDetails: { processingStatus: ytUpload === 'processed' ? 'succeeded' : ytUpload === 'failed' ? 'failed' : 'processing' }, statistics: {} }] });
     json(404, {});
   });
 });
@@ -32,7 +43,7 @@ let mod: any;
 before(async () => {
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  Object.assign(process.env, { LV_GOOGLE_OAUTH_BASE: base, LV_YOUTUBE_API_BASE: base, LV_YOUTUBE_ANALYTICS_BASE: base, YOUTUBE_CLIENT_ID: 'cid', YOUTUBE_CLIENT_SECRET: 'csecret', YOUTUBE_REFRESH_TOKEN: '1//refresh' });
+  Object.assign(process.env, { LV_UPLOAD_CHUNK: '1024', LV_GOOGLE_OAUTH_BASE: base, LV_YOUTUBE_API_BASE: base, LV_YOUTUBE_ANALYTICS_BASE: base, YOUTUBE_CLIENT_ID: 'cid', YOUTUBE_CLIENT_SECRET: 'csecret', YOUTUBE_REFRESH_TOKEN: '1//refresh' });
   mod = { ...(await import('../src/server/db')), ...(await import('../src/server/settings')), ...(await import('../src/server/runner')) };
   mod.updateSettings({ notifications: { native: false }, publishing: { mode: 'live', privacy: 'public', confirm: 'AUTHORIZE LIVE UPLOADS', confirmPublic: 'ALLOW PUBLIC VIDEOS', maxUploadsPerDay: 20 } });
 });
@@ -53,32 +64,34 @@ async function publishOnce(id: string) {
 }
 
 test('live upload of a future-slot public video is "scheduled on YouTube", not published', async () => {
-  mode = 'ok'; completed = false; calls.length = 0;
+  mode = 'ok'; completed = false; received = 0; got.length = 0; ytUpload = 'uploaded'; calls.length = 0;
   const st = approvedStory();
   const job = await publishOnce(st.id);
-  const s = mod.docs.get('story', st.id);
+  let s = mod.docs.get('story', st.id);
   assert.equal(job.status, 'done');
   assert.equal(s.publication.status, 'scheduled_youtube');
   assert.equal(s.status, 'uploaded');
   assert.equal(s.publication.videoId, 'vid123');
   assert.equal((server as any).lastMeta.status.privacyStatus, 'private', 'held private until publishAt');
   assert.ok((server as any).lastMeta.status.publishAt);
+  assert.equal(Buffer.concat(got).length, 2048, 'sent in 1 KiB chunks, every byte once');
+  assert.equal(mod.phase(s), 'Processing on YouTube', 'an upload that YouTube has not processed is not scheduled yet');
+  ytUpload = 'processed'; await mod.checkProcessing(true);
+  s = mod.docs.get('story', st.id);
+  assert.equal(s.publication.processing, 'processed');
   assert.equal(mod.phase(s), 'Scheduled on YouTube');
 });
 
 test('a lost upload response is resumed from the saved session — no duplicate upload', async () => {
-  mode = 'lost-response'; completed = false; calls.length = 0;
+  mode = 'lost-response'; completed = false; received = 0; got.length = 0; ytUpload = 'uploaded'; calls.length = 0;
   const st = approvedStory();
   const first = await publishOnce(st.id);
-  assert.equal(first.status, 'queued', 'network loss is transient and retried');
-  assert.equal(mod.docs.get('story', st.id).publication.status, 'uploading');
-  mode = 'ok';
-  await publishOnce(st.id);
+  assert.equal(first.status, 'done', 'the lost final response is recovered by asking the session, in the same attempt');
   const s = mod.docs.get('story', st.id);
   assert.equal(s.publication.videoId, 'vid123');
   assert.equal(s.publication.resumed, true);
   assert.equal(calls.filter(c => c === 'POST /upload/youtube/v3/videos').length, 1, 'upload session created once');
-  assert.equal(calls.filter(c => c === 'PUT /session/1').length, 3, 'one lost PUT, one probe, done');
+  assert.equal(calls.filter(c => c === 'PUT /session/1').length, 4, 'probe, chunk, last chunk (response lost), probe → done');
 });
 
 test('revoked credentials are classified as auth, not retried, and flag reconnection', async () => {
@@ -115,4 +128,30 @@ test('an approval for an older render is refused at publish time (no publication
   assert.notEqual(j.status, 'done');
   assert.match(String(j.error), /not approved for its current render/);
   assert.equal(mod.docs.get('story', st.id).publication ?? null, null);
+});
+
+test('a connection dropped mid-file resumes from YouTube\'s saved byte in the same session — no second video, no orphan', async () => {
+  mod.updateSettings({ publishing: { maxUploadsPerDay: 20 } });
+  mode = 'drop-midway'; completed = false; received = 0; dropped = false; got.length = 0; ytUpload = 'uploaded'; calls.length = 0;
+  const st = approvedStory();
+  const job = await publishOnce(st.id);
+  assert.equal(job.status, 'done');
+  assert.equal(calls.filter(c => c === 'POST /upload/youtube/v3/videos').length, 1, 'one session, one video on YouTube');
+  assert.equal(Buffer.concat(got).length, 2048, 'every byte arrived exactly once — the first chunk was not re-sent');
+  assert.equal(mod.docs.get('story', st.id).publication.videoId, 'vid123');
+  mode = 'ok';
+});
+
+test('YouTube failing to process an upload blocks the story with YouTube\'s reason; it is never shown as published', async () => {
+  mod.updateSettings({ publishing: { maxUploadsPerDay: 20 } });
+  mode = 'ok'; completed = false; received = 0; got.length = 0; ytUpload = 'uploaded'; ytProblem = null;
+  const st = approvedStory();
+  await publishOnce(st.id);
+  ytUpload = 'failed'; ytProblem = 'invalidFile';
+  await mod.checkProcessing(true);
+  const s = mod.docs.get('story', st.id);
+  assert.equal(s.publication.processing, 'failed');
+  assert.equal(s.status, 'blocked'); assert.match(s.blockedReason, /invalidFile/);
+  assert.notEqual(s.status, 'published');
+  ytUpload = 'uploaded'; ytProblem = null;
 });

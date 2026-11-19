@@ -70,6 +70,19 @@ function publishing(): Finding[] {
   return out;
 }
 
+/** Uploads YouTube never finished: the app's own stuck/failed uploads, and channel videos left at 0:00 by an abandoned
+ *  upload session (they stay "processing" forever; only deleting them in Studio removes them). */
+function youtubeProcessing(now: number): Finding[] {
+  const out: Finding[] = docs.list('story').filter(s => s.publication?.videoId && ['stuck', 'failed', 'rejected', 'deleted'].includes(s.publication.processing)).map(s => ({
+    id: `yt_${s.id}`, severity: 'critical' as const, area: 'Publishing', title: `YouTube ${s.publication.processing === 'stuck' ? 'never finished processing' : s.publication.processing}: ${s.title}`, detail: `${s.publication.problem || ''} (video ${s.publication.videoId})`,
+    fix: 'Delete the video in YouTube Studio, then use "Retry upload" on the story — it re-sends the same approved render.', href: `/story?story=${s.id}`, storyId: s.id,
+  }));
+  const orphans = docs.list('ytvideo').filter(v => v.uploadStatus === 'uploaded' && (v.durationSec === 0 || v.durationSec == null) && now - Date.parse(v.publishedAt || v.createdAt) > 2 * 3600_000);
+  if (orphans.length) out.push({ id: 'yt_orphans', severity: 'warning', area: 'Publishing', title: `${orphans.length} video(s) stuck "processing" on the channel at 0:00`,
+    detail: orphans.slice(0, 5).map(v => `${v.title} (${v.id})`).join(' · '), fix: 'These are abandoned partial uploads — YouTube never received the whole file. Delete them in YouTube Studio; the app no longer leaves them behind (uploads now resume in the same session).' });
+  return out;
+}
+
 /** Stories that are about to be reviewed or published must still have their media on disk. */
 function missingMedia(): Finding[] {
   return docs.list('story').filter(x => ['awaiting_approval', 'approved', 'scheduled'].includes(x.status)).flatMap(st => {
@@ -89,6 +102,7 @@ export function diagnostics(now = Date.now()) {
   run('AI providers', providers);
   run('Publishing', publishing);
   run('Assets', missingMedia);
+  run('YouTube', () => youtubeProcessing(now));
   const blocked = docs.list('story').filter(x => x.status === 'blocked' && x.blockedStage !== 'publish');
   if (blocked.length) findings.push({ id: 'blocked_stories', severity: 'info', area: 'Stories', title: `${blocked.length} stor${blocked.length === 1 ? 'y' : 'ies'} blocked`, detail: blocked.slice(0, 5).map(b => `${b.title}: ${b.blockedReason}`).join(' · ').slice(0, 400), fix: 'Open the Runner to unblock or archive them.', href: '/runner' });
   const order = { critical: 0, warning: 1, info: 2 };

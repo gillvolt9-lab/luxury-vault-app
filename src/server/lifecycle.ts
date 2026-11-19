@@ -15,6 +15,8 @@ export const LIFECYCLE = {
   scheduled: { label: 'Scheduled', tone: 'gold' },
   paused: { label: 'Scheduled — runner paused', tone: 'silver' },
   publishing: { label: 'Publishing', tone: 'info' },
+  processing: { label: 'Processing on YouTube', tone: 'info' },
+  processing_stuck: { label: 'Stuck processing on YouTube', tone: 'bad' },
   dry_run: { label: 'Dry run (not uploaded)', tone: 'silver' },
   uploaded: { label: 'Uploaded (not public)', tone: 'ok' },
   published: { label: 'Published', tone: 'ok' },
@@ -26,6 +28,9 @@ export type Lifecycle = keyof typeof LIFECYCLE;
 export function lifecycle(s: Doc, jobs: Job[], runnerState: string): Lifecycle {
   const live = jobs.find(j => j.status === 'running' || j.status === 'queued');
   const pub = s.publication;
+  // Uploaded is not processed: until YouTube confirms, the video is neither published nor a finished upload.
+  if (pub?.videoId && pub.processing === 'processing') return 'processing';
+  if (pub?.videoId && ['stuck', 'failed', 'rejected', 'deleted'].includes(pub.processing)) return pub.processing === 'stuck' ? 'processing_stuck' : 'failed';
   if (pub?.videoId && pub.status === 'published_public') return 'published';
   if (pub?.videoId) return 'uploaded';
   if (pub?.status === 'dry_run' || s.status === 'dry_run') return 'dry_run';

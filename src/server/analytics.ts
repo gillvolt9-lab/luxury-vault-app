@@ -36,7 +36,7 @@ export async function syncChannel(opts: { force?: boolean } = {}) {
       const story = stories.find(s => s.publication.videoId === v.id);
       const prev = docs.get('ytvideo', v.id);
       const snap = { at: rec.at, views: v.views, likes: v.likes, comments: v.comments };
-      docs.put('ytvideo', { id: v.id, title: v.title, publishedAt: v.publishedAt, privacyStatus: v.privacyStatus, thumbnail: v.thumbnail, durationSec: v.durationSec, storyId: story?.id || null,
+      docs.put('ytvideo', { id: v.id, title: v.title, publishedAt: v.publishedAt, privacyStatus: v.privacyStatus, uploadStatus: v.uploadStatus, processingStatus: v.processingStatus, thumbnail: v.thumbnail, durationSec: v.durationSec, storyId: story?.id || null,
         stats: { views: v.views, likes: v.likes, comments: v.comments }, analytics: pv.has(v.id) ? { views: a.views, watchMinutes: a.estimatedMinutesWatched, avgViewDuration: a.averageViewDuration, avgViewPercentage: a.averageViewPercentage, subscribersGained: a.subscribersGained, likes: a.likes } : null,
         history: [...(prev?.history || []), snap].slice(-120), syncedAt: rec.at });
       if (story) docs.put('story', { id: story.id, stats: { ...v, ...(pv.has(v.id) ? { watchMinutes: a.estimatedMinutesWatched, avgViewDuration: a.averageViewDuration, avgViewPercentage: a.averageViewPercentage, subscribersGained: a.subscribersGained } : {}), syncedAt: rec.at }, statsHistory: [...(story.statsHistory || []), { at: rec.at, views: v.views, likes: v.likes }].slice(-60) });

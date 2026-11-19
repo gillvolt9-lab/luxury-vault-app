@@ -65,6 +65,9 @@ export const ACTIVE = ['in_production', 'awaiting_approval', 'approved'];
 export function phase(story: Doc, liveJob?: Job | null): string {
   const p = story.publication;
   if (p?.status === 'dry_run') return 'Dry run';
+  if (p?.videoId && (p.processing === 'processing')) return 'Processing on YouTube';
+  if (p?.videoId && p.processing === 'stuck') return 'Stuck processing on YouTube';
+  if (p?.videoId && ['failed', 'rejected', 'deleted'].includes(p.processing)) return `YouTube ${p.processing}`;
   if (p?.status === 'published_public') return 'Publicly published';
   if (p?.status === 'scheduled_youtube') return 'Scheduled on YouTube';
   if (p?.status === 'uploaded_private') return 'Uploaded privately';
@@ -111,6 +114,8 @@ export async function tick() {
   const s = getSettings().runner;
   const reaped = jobs.reapStale(5 * 60_000);
   if (reaped) events.log('warn', 'runner', `Requeued ${reaped} job(s) from unresponsive workers`);
+  // Verifying YouTube processing only reads; it runs whatever the runner state.
+  if (youtubeStatus().connected) await checkProcessing().catch(e => events.log('warn', 'publish', `Processing check failed: ${e.message}`));
   if (s.state !== 'running') return;
   try { const a = (await import('./weekplan')).recoverBlocked(); if (a.length) events.log('info', 'runner', `Auto-recovery: ${a.join(', ')}`); } catch (e: any) { events.log('error', 'runner', `Auto-recovery failed: ${e.message}`); }
 
@@ -216,20 +221,61 @@ async function publish(story: Doc, report: (p: number, d?: string) => void) {
   }
   report(15, 'Uploading video');
   let res;
-  try { res = await finishUpload(session.location, file); }
+  try { res = await finishUpload(session.location, file, f => report(15 + Math.round(f * 60), `Uploading ${Math.round(f * 100)}%`)); }
   catch (e: any) {
     if (/session expired/.test(e.message)) docs.put('story', { id: story.id, publication: { status: 'upload_failed', lastError: e.message } }); // next attempt opens a new session
     throw e;
   }
   const status = res.publishAt ? 'scheduled_youtube' : res.privacyStatus === 'public' ? 'published_public' : res.privacyStatus === 'unlisted' ? 'uploaded_unlisted' : 'uploaded_private';
-  docs.put('story', { id: story.id, status: status === 'published_public' ? 'published' : 'uploaded', publication: { status, videoId: res.videoId, url: `https://youtu.be/${res.videoId}`, uploadedAt: new Date().toISOString(), privacyStatus: res.privacyStatus, publishAt: res.publishAt, resumed: res.resumed, reconciled: false } });
+  // Upload complete ≠ processed: the story counts as published only after YouTube reports uploadStatus 'processed'.
+  docs.put('story', { id: story.id, status: 'uploaded', publication: { status, videoId: res.videoId, url: `https://youtu.be/${res.videoId}`, uploadedAt: new Date().toISOString(), privacyStatus: res.privacyStatus, publishAt: res.publishAt, resumed: res.resumed, reconciled: false, processing: 'processing' } });
   report(80, 'Setting thumbnail');
   const thumbErr = pk.thumbnail ? await setThumbnail(res.videoId, mediaPath(pk.thumbnail)).catch(e => e.message) : null;
   report(90, 'Reconciling with YouTube');
   const [v] = await videos([res.videoId]).catch(() => [null]);
+  if (v) applyProcessing(story.id, v);
   docs.put('story', { id: story.id, publication: { ...docs.get('story', story.id)!.publication, reconciled: !!v, uploadStatus: v?.uploadStatus, thumbnailApplied: !!pk.thumbnail && !thumbErr, thumbnailError: thumbErr } }); // applied only when YouTube accepted thumbnails.set
-  events.log('success', 'publish', `Uploaded to YouTube as ${res.videoId} — ${status.replace(/_/g, ' ')}${res.publishAt ? ` for ${res.publishAt}` : ''}`, story.id);
+  events.log('success', 'publish', `Uploaded to YouTube as ${res.videoId} — ${status.replace(/_/g, ' ')}${res.publishAt ? ` for ${res.publishAt}` : ''}; waiting for YouTube to finish processing`, story.id);
   notify(story.title, status === 'scheduled_youtube' ? 'Uploaded and scheduled on YouTube' : status === 'published_public' ? 'Published to YouTube' : 'Uploaded to YouTube (not public)', 'onPublish');
+}
+
+// ------------------------------------------------------------ YouTube processing verification
+const STUCK_AFTER_MS = 2 * 3600_000;
+/** Record what YouTube says about an uploaded video. Only 'processed' makes it published; failures block with YouTube's reason. */
+export function applyProcessing(storyId: string, v: { uploadStatus?: string; processingStatus?: string | null; problem?: string | null; privacyStatus?: string; durationSec?: number | null }) {
+  const st = docs.get('story', storyId); const p = st?.publication;
+  if (!st || !p?.videoId) return;
+  const at = new Date().toISOString();
+  if (v.uploadStatus === 'processed') {
+    if (p.processing === 'processed') return;
+    docs.put('story', { id: storyId, status: p.status === 'published_public' && v.privacyStatus === 'public' ? 'published' : 'uploaded', publication: { ...p, processing: 'processed', processedAt: at, problem: null } });
+    events.log('success', 'publish', `YouTube finished processing ${p.videoId}`, storyId);
+  } else if (v.uploadStatus === 'failed' || v.uploadStatus === 'rejected' || v.uploadStatus === 'deleted') {
+    const why = `YouTube ${v.uploadStatus} the upload${v.problem ? ` (${v.problem})` : ''}`;
+    docs.put('story', { id: storyId, publication: { ...p, processing: v.uploadStatus, problem: why } });
+    blockStory(docs.get('story', storyId)!, `${why} — check the video in YouTube Studio; "Retry upload" sends it again`, 'publish');
+  } else if (Date.now() - Date.parse(p.uploadedAt) > STUCK_AFTER_MS && p.processing !== 'stuck') {
+    const why = `Still processing on YouTube ${Math.round((Date.now() - Date.parse(p.uploadedAt)) / 3600_000)} h after upload${v.durationSec === 0 ? ' with a duration of 0:00 — YouTube has no complete file' : ''}`;
+    docs.put('story', { id: storyId, publication: { ...p, processing: 'stuck', problem: why } });
+    events.log('warn', 'publish', why, storyId);
+  }
+}
+
+let lastProcessingCheck = 0;
+/** Poll YouTube (1 quota unit per 50 videos) for uploads that have not finished processing. */
+export async function checkProcessing(force = false) {
+  if (!force && Date.now() - lastProcessingCheck < 5 * 60_000) return 0;
+  lastProcessingCheck = Date.now();
+  const waiting = docs.list('story').filter(s => s.publication?.videoId && ['processing', 'stuck'].includes(s.publication.processing));
+  for (let i = 0; i < waiting.length; i += 50) {
+    const batch = waiting.slice(i, i + 50);
+    const found = await videos(batch.map(s => s.publication.videoId));
+    for (const s of batch) {
+      const v = found.find((x: any) => x.id === s.publication.videoId);
+      applyProcessing(s.id, v || { uploadStatus: 'deleted', problem: 'the video no longer exists on the channel' });
+    }
+  }
+  return waiting.length;
 }
 
 // ------------------------------------------------------------ local worker

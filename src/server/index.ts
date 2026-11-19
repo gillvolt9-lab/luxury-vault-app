@@ -19,7 +19,7 @@ import { syncChannel, channelSummary, retention, insights, validateExperiment, e
 import { youtubeDemand, youtubeQuota, YT_SEARCH_DAILY_LIMIT, commonsSearch, commonsLicense, commonsFileName, rightsForLicense, rightsForAudio, licenseTerms, download } from './sources';
 import { planSound, sfxLibrary, ensureGeneratedSfx, SFX_CATEGORIES, INTENSITIES } from './sfx';
 import { TRANSITION_STYLES } from './edit';
-import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage, zonedToUtc, ROLE, LOCAL_WORKER } from './runner';
+import { tick, startLoops, setRunnerState, upcomingSlots, explain, ACTIVE, phase, afterStage, zonedToUtc, ROLE, LOCAL_WORKER, applyProcessing } from './runner';
 import { storageConfig, testStorage, offsiteBackup, listObjects, fetchBackup, presign } from './objstore';
 import { lifecycle, LIFECYCLE } from './lifecycle';
 import { notifyEvent, sendEmail, NOTIFY_KINDS } from './notify';
@@ -302,6 +302,14 @@ app.post('/api/stories/:id/action', h(async req => {
       jobs.enqueue(st.id, 'render', { maxAttempts: getSettings().runner.maxAttempts, priority: 3 });
       docs.put('story', { id: st.id, status: 'in_production', blockedReason: null });
       log(`Captions re-timed (${Math.round(al.matchedPct * 100)}% of words force-aligned) — re-render queued`); break;
+    }
+    case 'retry_upload': {
+      // Owner action for an upload YouTube failed, rejected or never finished processing (it stays on YouTube until you
+      // delete it in Studio — the app cannot delete videos). The approval and render are unchanged.
+      const p = st.publication;
+      if (!p?.videoId || !['failed', 'rejected', 'deleted', 'stuck'].includes(p.processing)) throw new Error('Only a failed, rejected or stuck upload can be retried');
+      docs.put('story', { id: st.id, status: 'approved', blockedReason: null, publication: null, publicationHistory: [...(st.publicationHistory || []), { ...p, replacedAt: new Date().toISOString() }] });
+      log(`Upload retry requested (previous video ${p.videoId}: ${p.problem || p.processing})`); break;
     }
     case 'rerun': {
       if (!STAGES.includes(stage) || stage === 'publish') throw new Error('Invalid stage');
@@ -768,8 +776,9 @@ app.post('/api/youtube/sync', h(async () => {
     const a = an.find(x => x.id === s.publication.videoId);
     // Only YouTube's own report can move a video to "published".
     const pubStatus = !v ? s.publication.status : v.privacyStatus === 'public' ? 'published_public' : v.publishAt ? 'scheduled_youtube' : v.privacyStatus === 'unlisted' ? 'uploaded_unlisted' : 'uploaded_private';
-    docs.put('story', { id: s.id, ...(v ? { status: pubStatus === 'published_public' ? 'published' : 'uploaded' } : {}), publication: { ...s.publication, status: pubStatus, reconciled: !!v, missingOnYouTube: !v, privacyStatus: v?.privacyStatus, publishedAt: v?.publishedAt, publishAt: v?.publishAt ?? s.publication.publishAt }, stats: v ? { ...v, ...(a || {}), syncedAt: new Date().toISOString() } : s.stats, statsHistory: [...(s.statsHistory || []), ...(v ? [{ at: new Date().toISOString(), views: v.views, likes: v.likes }] : [])].slice(-60) });
+    docs.put('story', { id: s.id, ...(v ? { status: pubStatus === 'published_public' && v.uploadStatus === 'processed' ? 'published' : 'uploaded' } : {}), publication: { ...s.publication, status: pubStatus, reconciled: !!v, missingOnYouTube: !v, privacyStatus: v?.privacyStatus, publishedAt: v?.publishedAt, publishAt: v?.publishAt ?? s.publication.publishAt }, stats: v ? { ...v, ...(a || {}), syncedAt: new Date().toISOString() } : s.stats, statsHistory: [...(s.statsHistory || []), ...(v ? [{ at: new Date().toISOString(), views: v.views, likes: v.likes }] : [])].slice(-60) });
     if (!v) events.log('error', 'youtube', 'Reconciliation: video not found on YouTube', s.id);
+    else applyProcessing(s.id, v);
   }
   events.log('info', 'youtube', `Synced ${vids.length}/${ids.length} videos${anError ? ' (analytics unavailable)' : ''}`);
   return { synced: vids.length, total: ids.length, analyticsError: anError };

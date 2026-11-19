@@ -1,6 +1,6 @@
 // YouTube OAuth (installed-app loopback flow), resumable upload, reconciliation, stats.
 // Nothing here fabricates success: every result comes from the YouTube API response.
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { getSecret, setSecret } from './secrets';
 import { kv, JobError } from './db';
 
@@ -85,17 +85,50 @@ export async function startUpload(size: number, meta: { title: string; descripti
   return { location, requestedPrivacy: privacyStatus, scheduledFor: scheduled ? new Date(meta.publishAt!).toISOString() : null };
 }
 
-/** Upload (or finish) the file for a session. If a previous attempt already completed, returns that video. */
-export async function finishUpload(location: string, file: string) {
+// Chunked resumable upload. One whole-file PUT failed on long-form files: Node's HTTP client gives up when no response
+// arrives within 300 s, a 180 MB upload takes about that long, and the retry could not resume — YouTube was left with
+// a partial file "processing" forever at 0:00. Chunks must be multiples of 256 KiB (YouTube's rule) except the last.
+const CHUNK = Number(process.env.LV_UPLOAD_CHUNK) || 8 * 1024 * 1024;
+const CHUNK_TIMEOUT_MS = 180_000, MAX_DROPS = 6;
+const asResult = (d: any, resumed: boolean) => ({ videoId: d.id as string, privacyStatus: d.status?.privacyStatus, publishAt: d.status?.publishAt || null, resumed });
+const nextByte = (r: Response) => { const m = /bytes=0-(\d+)/.exec(r.headers.get('range') || ''); return m ? +m[1] + 1 : 0; };
+
+/** Where a session stands: finished (the video), or the next byte YouTube needs. */
+async function sessionState(location: string, size: number): Promise<{ done?: any; offset: number }> {
+  const r = await fetch(location, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}`, 'Content-Length': '0' }, signal: AbortSignal.timeout(60_000) });
+  if (r.status === 200 || r.status === 201) return { done: await r.json(), offset: size };
+  if (r.status === 404 || r.status === 410) throw new JobError('Upload session expired; a new session will be started', 'transient');
+  if (r.status === 308) return { offset: nextByte(r) };
+  throw apiError(r.status, `upload status: ${(await r.text()).slice(0, 300)}`);
+}
+
+/** Upload (or finish) the file for a session, chunk by chunk. After a dropped connection it asks YouTube how many bytes
+ *  arrived and continues from there in the same session — never a second video. The file is never read whole. */
+export async function finishUpload(location: string, file: string, onProgress?: (fraction: number) => void) {
   const size = statSync(file).size;
-  // Ask the session for its state first: 200/201 = already complete (lost response on an earlier attempt).
-  const probe = await fetch(location, { method: 'PUT', headers: { 'Content-Range': `bytes */${size}`, 'Content-Length': '0' } });
-  if (probe.status === 200 || probe.status === 201) { const d = await probe.json(); return { videoId: d.id as string, privacyStatus: d.status?.privacyStatus, publishAt: d.status?.publishAt || null, resumed: true }; }
-  if (probe.status === 404 || probe.status === 410) throw new JobError('Upload session expired; a new session will be started', 'transient');
-  const put = await fetch(location, { method: 'PUT', headers: { 'Content-Type': 'video/mp4', 'Content-Length': String(size) }, body: readFileSync(file) });
-  const d = await put.json().catch(() => ({}));
-  if (!put.ok || !d.id) throw apiError(put.status || 500, `upload: ${JSON.stringify(d).slice(0, 300)}`);
-  return { videoId: d.id as string, privacyStatus: d.status?.privacyStatus, publishAt: d.status?.publishAt || null, resumed: false };
+  let st = await sessionState(location, size);
+  if (st.done) return asResult(st.done, true);
+  const resumed = st.offset > 0;
+  let offset = st.offset, drops = 0;
+  const fd = openSync(file, 'r');
+  try {
+    for (;;) {
+      const end = Math.min(size, offset + CHUNK) - 1;
+      const buf = Buffer.alloc(end - offset + 1);
+      readSync(fd, buf, 0, buf.length, offset);
+      let r: Response | null = null;
+      try { r = await fetch(location, { method: 'PUT', headers: { 'Content-Length': String(buf.length), 'Content-Range': `bytes ${offset}-${end}/${size}` }, body: buf, signal: AbortSignal.timeout(CHUNK_TIMEOUT_MS) }); }
+      catch { r = null; } // dropped connection or timeout: handled below
+      if (r && (r.status === 200 || r.status === 201)) return asResult(await r.json(), resumed);
+      if (r && r.status === 308) { offset = nextByte(r); drops = 0; onProgress?.(offset / size); continue; }
+      if (r && r.status < 500) throw apiError(r.status, `upload: ${(await r.text()).slice(0, 300)}`);
+      if (++drops > MAX_DROPS) throw new JobError(`Upload kept dropping (${drops}× at byte ${offset} of ${size}); it resumes from YouTube's saved position on the next attempt`, 'transient');
+      await new Promise(res => setTimeout(res, Math.min(30_000, 1000 * 2 ** drops)));
+      st = await sessionState(location, size);
+      if (st.done) return asResult(st.done, true);
+      offset = st.offset;
+    }
+  } finally { closeSync(fd); }
 }
 
 export async function setThumbnail(videoId: string, jpg: string) {
@@ -106,8 +139,8 @@ export async function setThumbnail(videoId: string, jpg: string) {
 /** Reconcile: confirm a video exists and read its real status + statistics. */
 export async function videos(ids: string[]) {
   if (!ids.length) return [];
-  const d = await api(`${API}/youtube/v3/videos?part=status,statistics,snippet,contentDetails&id=${ids.join(',')}`);
-  return (d.items || []).map((v: any) => ({ id: v.id, title: v.snippet.title, publishedAt: v.snippet.publishedAt, privacyStatus: v.status.privacyStatus, uploadStatus: v.status.uploadStatus, publishAt: v.status.publishAt || null, views: +(v.statistics.viewCount || 0), likes: +(v.statistics.likeCount || 0), comments: +(v.statistics.commentCount || 0), thumbnail: v.snippet.thumbnails?.high?.url, durationSec: isoDuration(v.contentDetails?.duration) }));
+  const d = await api(`${API}/youtube/v3/videos?part=status,statistics,snippet,contentDetails,processingDetails&id=${ids.join(',')}`);
+  return (d.items || []).map((v: any) => ({ id: v.id, title: v.snippet.title, publishedAt: v.snippet.publishedAt, privacyStatus: v.status.privacyStatus, uploadStatus: v.status.uploadStatus, processingStatus: v.processingDetails?.processingStatus || null, problem: v.status.failureReason || v.status.rejectionReason || v.processingDetails?.processingFailureReason || null, publishAt: v.status.publishAt || null, views: +(v.statistics.viewCount || 0), likes: +(v.statistics.likeCount || 0), comments: +(v.statistics.commentCount || 0), thumbnail: v.snippet.thumbnails?.high?.url, durationSec: isoDuration(v.contentDetails?.duration) }));
 }
 
 /** Per-video retention & subscriber conversion via YouTube Analytics API. */

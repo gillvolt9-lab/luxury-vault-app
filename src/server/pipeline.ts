@@ -125,6 +125,7 @@ export async function topUpIdeas(format: 'short' | 'longform', ask = llmJson, pr
 // (measured: 3 new ideas across 8 topics) while three rotated angles found 208.
 export const DISCOVER_ANGLES = ['unveiled', 'launch', 'record', 'auction', 'first look', 'limited edition', 'new', 'inside'];
 export const discoverQueries = (topic: string, round: number) => [0, 1].map(k => `${topic} ${DISCOVER_ANGLES[(round * 2 + k) % DISCOVER_ANGLES.length]} when:7d`);
+const ANGLES: Record<string, string[]> = { Automotive: ['exterior', 'interior', 'wheel', 'engine', 'driving'], Watches: ['dial close up', 'on wrist', 'movement'], Yachts: ['aerial', 'deck', 'interior'], Travel: ['aerial', 'interior', 'pool'], 'Real Estate': ['aerial', 'interior', 'pool'], Jewelry: ['close up', 'detail'], Fashion: ['runway', 'detail'] };
 const BROLL: Record<string, string> = { Jewelry: 'gold jewelry macro', Watches: 'watch mechanism macro', Automotive: 'sports car night drive', Yachts: 'yacht ocean aerial', Travel: 'luxury hotel lobby', 'Real Estate': 'luxury mansion interior', Fashion: 'fashion atelier fabric', Lifestyle: 'champagne pour slow motion' };
 export async function discover(report: Report) {
   const s = getSettings();
@@ -460,7 +461,10 @@ export async function footage(story: Doc, report: Report, onlySection: number | 
   // dealt round-robin so each scene gets different pictures (the subject gate still judges every one).
   const family = isLongform(story) ? await commonsFamily(commonsBySubject.map(c => c.file), searchName, 150).catch(e => { unavailable.push(`Commons family error: ${e.message}`); return []; }) : [];
   // Real motion footage of the subject itself (Pexels has real cars, hotels, watches); judged like any candidate.
-  const pexelsSubject = await pexelsVideos(searchName, orientation, 15).then(r => r.items).catch(e => { unavailable.push(`Pexels error: ${e.message}`); return [] as any[]; });
+  // Long-form covers the subject from every angle like a real car/watch/yacht film (exterior, interior, details…):
+  // one search per angle, de-duplicated. Each clip is still judged on whether it shows the subject.
+  const angles = isLongform(story) ? ['', ...(ANGLES[story.category] || [])] : [''];
+  const pexelsSubject = [...new Map((await Promise.all(angles.map(a => pexelsVideos(`${searchName}${a ? ` ${a}` : ''}`, orientation, a ? 6 : 15).then(r => r.items).catch(e => { unavailable.push(`Pexels error: ${e.message}`); return [] as any[]; })))).flat().map((v: any) => [v.id, v])).values()];
   const commonsVideo = (await commonsSearch(searchName, 6, 'video').catch(() => [])).filter(v => (v.bytes || 0) < 200e6 && (v.duration || 0) >= 3);
   for (const i of sections) {
     const sec = sc.sections[i];
@@ -768,11 +772,11 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
         : [{ text: o.text, out: path.join(cdir, `k${k}.png`), w: W, h: H, size: Math.round(140 * big), color: '#F5F5F5', y: 0.29, stroke: 3, shade: true, shadeAlpha: 0.32, font: 'Didot Bold', maxWidth, start: o.start, end: o.end },
            { text: o.label, out: path.join(cdir, `l${k}.png`), w: W, h: H, size: Math.round(40 * big), color: '#E9C46A', y: 0.372, stroke: 2, shade: true, shadeAlpha: 0.5, font: 'Avenir Next Demi Bold', maxWidth, start: o.start, end: o.end }]),
       ...cardTitles.map((o, k) => ({ text: o.text, out: path.join(cdir, `t${k}.png`), w: W, h: H, size: Math.round(88 * big), color: '#F5F5F5', y: 0.36, shade: false, font: 'Didot Bold', maxWidth, start: o.start, end: o.end })),
-      // Long-form chapters: a gold chapter number over the section title as each new section opens.
+      // Long-form chapters (reference style): gold chapter number over a bold uppercase sans title as each section opens.
       ...(isLongform(story) ? shots.filter(x => x.section > 0 && x.id.endsWith('-0')).flatMap(x => {
         const start = +(x.start + 0.4).toFixed(2), end = +(x.start + Math.min(x.duration, 4.2) - 0.1).toFixed(2);
         return [{ text: `CHAPTER ${x.section}`, out: path.join(cdir, `ch${x.section}.png`), w: W, h: H, size: 30, color: '#E9C46A', y: 0.105, stroke: 1.5, shade: false, font: 'Avenir Next Demi Bold', maxWidth, start, end },
-                { text: String(sc.sections[x.section].heading || ''), out: path.join(cdir, `cht${x.section}.png`), w: W, h: H, size: 66, color: '#F5F5F5', y: 0.165, stroke: 2.5, shade: true, shadeAlpha: 0.45, font: 'Didot Bold', maxWidth, start, end }];
+                { text: String(sc.sections[x.section].heading || '').toUpperCase(), out: path.join(cdir, `cht${x.section}.png`), w: W, h: H, size: 72, color: '#F5F5F5', y: 0.165, stroke: 2.5, shade: true, shadeAlpha: 0.45, font: 'Avenir Next Heavy', maxWidth, start, end }];
       }) : []),
       ...userOverlays.map((o: any, k: number) => ({ text: o.text, out: path.join(cdir, `o${k}.png`), w: W, h: H, size: Math.round(84 * big), color: '#F5F5F5', y: o.y ?? 0.2, shade: true, font: 'Didot Bold', maxWidth, start: o.start, end: o.end })),
     ].filter(o => o.end - o.start > 0.4);
