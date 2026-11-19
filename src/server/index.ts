@@ -429,6 +429,14 @@ app.get('/api/acceptance', h(() => acceptanceRuns()));
 // ---- Autonomous Mode
 app.get('/api/resources', h(() => import('./resources').then(m => m.snapshot())));
 app.get('/api/ai/duplicates', h(() => import('./llm').then(m => m.duplicateCalls())));
+// AI Command Center
+app.post('/api/assistant', h(req => import('./assistant').then(m => m.ask(String(req.body?.message || ''), req.body?.conversationId ? String(req.body.conversationId) : undefined))));
+app.get('/api/assistant', h(() => import('./assistant').then(m => m.conversations())));
+app.get('/api/assistant/:id', h(req => { const c = docs.get('chat', P(req, 'id')); if (!c) throw Object.assign(new Error('Conversation not found'), { status: 404 }); return c; }));
+// Clipping Studio
+app.get('/api/clips', h(() => import('./clips').then(m => m.clipRuns())));
+app.post('/api/clips', h(req => import('./clips').then(m => m.startClipRun(String(req.body?.assetId || ''), req.body?.attest === true))));
+app.post('/api/clips/:run/:clip', h(req => { const a = String(req.body?.action); if (!['approve', 'reject'].includes(a)) throw new Error('action must be approve or reject'); return import('./clips').then(m => m.reviewClip(P(req, 'run'), P(req, 'clip'), a as any)); }));
 app.get('/api/self-check', h(() => import('./diagnostics').then(m => m.diagnostics())));
 app.get('/api/qc/reviewers', h(() => import('./reviewers').then(m => m.reviewerOptions())));
 // Small, real test review (text only, ~1 request) to confirm the provider answers in the required format.
