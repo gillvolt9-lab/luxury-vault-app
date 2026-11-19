@@ -261,3 +261,26 @@ test('the self-check endpoint serves diagnostic findings (not shadowed by the to
   const r = await call('GET', '/api/self-check');
   assert.equal(r.status, 200); assert.ok(Array.isArray(r.body.findings), JSON.stringify(r.body).slice(0, 200)); assert.equal(typeof r.body.ok, 'boolean');
 });
+
+test('plan 2 weeks / 3 weeks / month: a read-only proposal to review, regenerate and approve; approval never publishes', async () => {
+  const wp = await import('../src/server/weekplan');
+  const set = await import('../src/server/settings');
+  set.updateSettings({ runner: { slots: ['09:00', '12:00', '15:00', '18:00', '21:00'], days: [0, 1, 2, 3, 4, 5, 6], videosPerWeek: 40, longformSlots: [] } } as any);
+  for (const s of m.docs.list('story').filter((x: any) => x.slot || x.status === 'idea')) m.docs.put('story', { id: s.id, slot: null, status: 'archived' });
+  for (let i = 0; i < 80; i++) m.docs.put('story', { id: `pl${i}`, title: `Plan idea number ${i} about luxury`, status: 'idea', score: 100 - i, category: 'Watches' });
+  const now = new Date('2026-12-01T03:00:00Z');
+  const before = JSON.stringify(m.docs.list('story').map((x: any) => [x.id, x.status, x.slot]));
+  const p = wp.proposePlan(14, now);
+  assert.equal(JSON.stringify(m.docs.list('story').map((x: any) => [x.id, x.status, x.slot])), before, 'a proposal changes nothing');
+  assert.equal(p.summary.slots, 70, '5 Shorts slots × 14 days (weekly cap 40 → 2 weeks fit)');
+  assert.equal(p.summary.proposed, 70); assert.equal(new Set(p.items.map((i: any) => i.storyId)).size, 70, 'no idea used twice');
+  assert.ok(p.items.every((i: any) => i.platform === 'YouTube Shorts' && i.productionAt < i.slot && i.title));
+  const first = p.items[0].storyId;
+  const again = wp.proposePlan(14, now, [first]);
+  assert.ok(!again.items.some((i: any) => i.storyId === first), 'regenerate replaces an unticked idea');
+  const picks = p.items.slice(0, 3).map((i: any) => ({ storyId: i.storyId, slot: i.slot }));
+  assert.deepEqual(wp.applyPlan('plan14-test', picks), { started: 3, skipped: [] });
+  assert.equal(wp.applyPlan('plan14-test', picks).started, 0, 'approving twice does not double-book');
+  assert.ok(picks.every((x: any) => m.docs.get('story', x.storyId).status === 'in_production'), 'production starts; nothing is published');
+  assert.throws(() => wp.proposePlan(10, now), /days must be one of/);
+});

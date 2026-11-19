@@ -209,6 +209,15 @@ app.get('/api/runner', h(() => {
 }));
 // Registered before /api/runner/:action, which would otherwise catch "plan-week" and reject it as unknown.
 app.post('/api/runner/plan-week', h(() => import('./weekplan').then(m => m.planWeek())));
+// Plan 7 / 14 / 21 / 30 days: a proposal to review (nothing changes), then approval of the chosen items.
+app.post('/api/runner/plan', h(req => import('./weekplan').then(m => m.proposePlan(Number(req.body?.days), new Date(), Array.isArray(req.body?.exclude) ? req.body.exclude.map(String).slice(0, 500) : []))));
+app.post('/api/runner/plan/apply', h(req => {
+  const items = req.body?.items;
+  if (!Array.isArray(items) || !items.length || items.length > 300) throw new Error('items: 1–300 {storyId, slot} required');
+  const picks = items.map((i: any) => ({ storyId: String(i?.storyId || ''), slot: String(i?.slot || '') }));
+  if (picks.some((p: any) => !p.storyId || Number.isNaN(Date.parse(p.slot)))) throw new Error('every item needs a storyId and a valid slot');
+  return import('./weekplan').then(m => m.applyPlan(String(req.body?.planId || 'plan'), picks));
+}));
 app.post('/api/runner/:action', h(async req => {
   const a = P(req, 'action');
   if (a === 'start' || a === 'resume') { const r = setRunnerState('running'); await tick(); return r; }

@@ -3,6 +3,7 @@
 // it is archived and the next best idea takes its slot. Publishing itself (uploads, approval) is never touched here.
 import { docs, jobs, events, Doc } from './db';
 import { getSettings } from './settings';
+import { history } from './resources';
 import { invalidateFrom, STAGES, nextStage } from './pipeline';
 import { upcomingSlots, formatOf, Format } from './runner';
 
@@ -28,25 +29,72 @@ function startProduction(story: Doc, slot: string, planId: string) {
   events.log('info', 'runner', `Week plan: production started for slot ${slot}`, story.id);
 }
 
-export function planWeek(now = new Date()) {
-  const end = now.getTime() + 7 * 864e5;
-  const taken = new Set(docs.list('story').filter(s => s.slot && LIVE.concat('dry_run', 'published').includes(s.status)).map(s => s.slot));
-  const planId = `week-${now.toISOString().slice(0, 10)}`;
-  let slots: string[] = [], started = 0, missing = 0, longform = 0;
-  // Shorts slots take Shorts ideas, long-form slots take long-form ideas; an empty long-form slot never triggers discovery.
+const PLAN_DAYS = [7, 14, 21, 30];
+const PRODUCTION_KINDS = ['research', 'script', 'voice', 'footage', 'render', 'qc', 'package'];
+const norm = (t: string) => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const words = (t: string) => new Set(norm(t).split(' ').filter(w => w.length > 3));
+
+/** A content calendar for the next `days` days, built from real slots, ideas and production history. Read-only:
+ *  nothing is started, scheduled or published. Plan Week, 2 Weeks, 3 Weeks and Month all use this. */
+export function proposePlan(days: number, now = new Date(), exclude: string[] = []) {
+  if (!PLAN_DAYS.includes(days)) throw new Error(`days must be one of ${PLAN_DAYS.join(', ')}`);
+  const s = getSettings(), end = now.getTime() + days * 864e5, prepMs = s.runner.prepHours * 36e5;
+  const live = docs.list('story').filter(x => x.slot && LIVE.concat('dry_run', 'published').includes(x.status));
+  const taken = new Map(live.map(x => [x.slot, x]));
+  // Effort from real job history (median minutes per stage); stages with no history are left out, not guessed.
+  const h = history();
+  const effortMin = Math.round(PRODUCTION_KINDS.reduce((a, k) => a + (h[k]?.medianSec || 0), 0) / 60);
+  const ideaPool = docs.list('story').filter(x => x.status === 'idea' && !x.rejected);
+  const items: any[] = [];
+  const used = new Set(exclude);
   for (const format of ['short', 'longform'] as Format[]) {
-    const mine = upcomingSlots(now, 8, format).filter(d => d.getTime() <= end).map(d => d.toISOString());
-    const free = mine.filter(s => !taken.has(s));
-    const ideas = nextIdeas(free.length, new Set(), format);
-    free.forEach((slot, i) => { if (ideas[i]) startProduction(ideas[i], slot, planId); });
-    const n = Math.min(free.length, ideas.length);
-    slots = slots.concat(mine); started += n;
-    if (format === 'short') missing = free.length - n; else longform = n;
+    const slots = upcomingSlots(now, days + 1, format).filter(d => d.getTime() <= end).map(d => d.toISOString());
+    const free = slots.filter(x => !taken.has(x));
+    const ideas = nextIdeas(free.length, used, format);
+    ideas.forEach(i => used.add(i.id));
+    for (const x of slots.filter(x => taken.has(x))) { const st = taken.get(x)!; items.push({ slot: x, format, storyId: st.id, title: st.package?.title || st.title, category: st.category, status: 'already scheduled', fixed: true }); }
+    free.forEach((slot, k) => {
+      const idea = ideas[k];
+      const related = idea ? ideaPool.filter(o => o.id !== idea.id && !used.has(o.id) && [...words(o.title)].filter(w => words(idea.title).has(w)).length >= 2).slice(0, 2).map(o => o.title) : [];
+      items.push(idea ? {
+        slot, format, storyId: idea.id, title: idea.title, category: idea.category, description: idea.angle || idea.source?.title || null,
+        videoType: format === 'longform' ? 'Documentary (8–10 min, 16:9)' : 'Short (under 60 s, 9:16)', platform: format === 'longform' ? 'YouTube' : 'YouTube Shorts',
+        productionAt: new Date(Date.parse(slot) - prepMs).toISOString(), research: idea.evergreen ? 'Wikipedia + Commons (evergreen subject)' : 'News source + Wikipedia corroboration',
+        priority: idea.pinned ? 'pinned' : idea.score >= 70 ? 'high' : idea.score >= 50 ? 'normal' : 'low', score: idea.score, effortMin, status: 'proposed', related,
+      } : { slot, format, storyId: null, title: null, status: 'no idea available — discovery will look for more' });
+    });
   }
-  const filled = slots.filter(s => taken.has(s)).length;
+  items.sort((a, b) => Date.parse(a.slot) - Date.parse(b.slot));
+  const proposed = items.filter(i => i.status === 'proposed');
+  // Capacity: production work vs what the render lane can do in the window (one render at a time unless raised).
+  const renderMin = (h.render?.medianSec || 0) / 60, lanes = Math.max(1, (s as any).resources?.maxRenders || 1);
+  return { planId: `plan${days}-${now.toISOString().slice(0, 10)}`, days, items,
+    summary: { slots: items.length, alreadyScheduled: items.filter(i => i.fixed).length, proposed: proposed.length, empty: items.filter(i => !i.storyId).length, longform: proposed.filter(i => i.format === 'longform').length,
+      productionHours: +((proposed.length * effortMin) / 60).toFixed(1), renderHours: +((proposed.length * renderMin) / 60 / lanes).toFixed(1), uploadsPerDayLimit: s.publishing.maxUploadsPerDay, effortFrom: effortMin ? 'median of past jobs' : 'no history yet' } };
+}
+
+/** Start production for the approved items. Each is re-checked: still an idea, slot still free. Nothing is published. */
+export function applyPlan(planId: string, picks: { storyId: string; slot: string }[]) {
+  const taken = new Set(docs.list('story').filter(x => x.slot && LIVE.concat('dry_run', 'published').includes(x.status)).map(x => x.slot));
+  let started = 0; const skipped: string[] = [];
+  for (const p of picks) {
+    const st = docs.get('story', p.storyId);
+    if (!st || st.status !== 'idea' || taken.has(p.slot) || Number.isNaN(Date.parse(p.slot))) { skipped.push(p.storyId); continue; }
+    startProduction(st, p.slot, planId); taken.add(p.slot); started++;
+  }
+  events.log('success', 'runner', `Plan ${planId} approved: ${started} production(s) started${skipped.length ? `, ${skipped.length} skipped (no longer free or no longer an idea)` : ''}`);
+  return { started, skipped };
+}
+
+/** Plan Week: the same planner, applied in one step (unchanged behaviour). */
+export function planWeek(now = new Date()) {
+  const plan = proposePlan(7, now);
+  const picks = plan.items.filter(i => i.status === 'proposed').map(i => ({ storyId: i.storyId, slot: i.slot }));
+  const planId = `week-${now.toISOString().slice(0, 10)}`;
+  const { started } = applyPlan(planId, picks);
+  const missing = plan.items.filter(i => !i.storyId && i.format === 'short').length;
   if (missing) jobs.enqueue('_system', 'discover');
-  events.log(missing ? 'warn' : 'success', 'runner', `Week plan ${planId}: ${slots.length} slots in the next 7 days — ${filled} already filled, ${started} new production(s) started${longform ? ` (${longform} long-form)` : ''}${missing ? `, ${missing} still empty (not enough ideas; discovery queued)` : ''}`);
-  return { planId, slots: slots.length, alreadyFilled: filled, started, longform, stillEmpty: missing, perDay: getSettings().runner.slots.length };
+  return { planId, slots: plan.summary.slots, alreadyFilled: plan.summary.alreadyScheduled, started, longform: plan.summary.longform, stillEmpty: missing, perDay: getSettings().runner.slots.length };
 }
 
 /** Called by the runner: retry once, then archive and replace. Only production-stage blocks of planned stories. */

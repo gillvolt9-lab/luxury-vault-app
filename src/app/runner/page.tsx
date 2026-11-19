@@ -16,6 +16,7 @@ export default function RunnerPage() {
   const [tab, setTab] = useState<'schedule' | 'goals' | 'quality' | 'execution'>('schedule');
   const [draft, setDraft] = useState<any>(null);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [planDays, setPlanDays] = useState<number | null>(null);
     const toast = useToast();
   const [saving, setSaving] = useState(false);
   const saveSeq = useRef(0);
@@ -55,9 +56,11 @@ export default function RunnerPage() {
         <Button icon={<Play className="w-3.5 h-3.5" />} disabled={state === 'running'} onClick={() => control('resume')}>{state === 'stopped' ? 'Start' : 'Resume'}</Button>
         <Button variant="danger" icon={<Square className="w-3.5 h-3.5" />} disabled={state === 'stopped'} onClick={() => setConfirmStop(true)}>Stop</Button>
         <ActionButton variant="primary" action={() => api('/api/runner/plan-week', { body: {} })} onDone={(r: any) => { toast(`Week planned: ${r.started} new, ${r.alreadyFilled} already filled${r.stillEmpty ? `, ${r.stillEmpty} empty (finding more ideas)` : ''} — ${r.slots} Shorts over 7 days`, r.stillEmpty ? 'error' : 'success'); q.reload(); }}>Plan next 7 days</ActionButton>
+        {[14, 21, 30].map(d => <Button key={d} variant="ghost" onClick={() => setPlanDays(d)}>{d === 30 ? 'Plan month' : `Plan ${d / 7} weeks`}</Button>)}
         <Button variant="ghost" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => control('tick')} title="Run a scheduler tick now">Tick</Button>
       </>}>
       <div className="mb-4"><AutonomyCard onChange={() => q.reload()} /></div>
+      {planDays && <PlanReview days={planDays} onClose={() => setPlanDays(null)} onDone={() => { setPlanDays(null); q.reload(); }} />}
       <Modal open={confirmStop} onClose={() => setConfirmStop(false)} title="Stop the runner?" footer={<><Button variant="ghost" onClick={() => setConfirmStop(false)}>Cancel</Button><Button variant="danger" onClick={() => { setConfirmStop(false); control('stop'); }}>Stop and cancel queue</Button></>}>
         <p className="text-ink-2">Stopping cancels every <b>queued</b> job, halts automatic stage advancement, slot filling and publishing. Jobs already running finish their current step. Pause keeps the queue intact.</p>
       </Modal>
@@ -297,3 +300,43 @@ function jobStatusTone(job: any, storyStatus: string): 'ok' | 'bad' | 'warn' | '
   return 'muted';
 }
 
+
+/** Review a proposed content calendar before anything starts: list or calendar view, untick items, regenerate, approve. */
+function PlanReview({ days, onClose, onDone }: { days: number; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const [plan, setPlan] = useState<any>(null);
+  const [off, setOff] = useState<Set<string>>(new Set());
+  const [view, setView] = useState('list');
+  const [busy, setBusy] = useState(false);
+  const load = async (exclude: string[] = []) => { setBusy(true); try { setPlan(await api('/api/runner/plan', { body: { days, exclude } })); setOff(new Set()); } catch (e: any) { toast(e.message, 'error'); } setBusy(false); };
+  useEffect(() => { load(); }, [days]); // eslint-disable-line react-hooks/exhaustive-deps
+  const proposed = (plan?.items || []).filter((i: any) => i.status === 'proposed');
+  const picks = proposed.filter((i: any) => !off.has(i.storyId));
+  const approve = async () => { setBusy(true); try { const r = await api<any>('/api/runner/plan/apply', { body: { planId: plan.planId, items: picks.map((i: any) => ({ storyId: i.storyId, slot: i.slot })) } }); toast(`${r.started} production(s) started${r.skipped.length ? `, ${r.skipped.length} skipped` : ''} — nothing is published without approval`, 'success'); onDone(); } catch (e: any) { toast(e.message, 'error'); } setBusy(false); };
+  const when = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const row = (i: any) => (
+    <div key={i.slot + (i.storyId || '')} className={cn('flex items-start gap-2.5 py-2 border-b border-line text-[12px]', i.status !== 'proposed' && 'opacity-60')}>
+      {i.status === 'proposed' ? <input type="checkbox" className="mt-0.5 accent-[#d4b062]" checked={!off.has(i.storyId)} aria-label={`Include ${i.title}`} onChange={() => setOff(o => { const n = new Set(o); n.has(i.storyId) ? n.delete(i.storyId) : n.add(i.storyId); return n; })} /> : <span className="w-[13px]" />}
+      <div className="w-36 shrink-0 tabular text-ink-2">{when(i.slot)}{i.productionAt && <div className="text-[10.5px] text-ink-3">produce {when(i.productionAt)}</div>}</div>
+      <div className="flex-1 min-w-0">
+        <div className="flex items-center gap-1.5"><span className="truncate">{i.title || '—'}</span><FormatBadge format={i.format} /></div>
+        <div className="text-[11px] text-ink-3">{i.status === 'proposed' ? `${i.platform} · ${i.category} · ${i.priority} priority · ~${i.effortMin} min production · ${i.research}` : i.status}</div>
+        {i.description && <div className="text-[11px] text-ink-3 line-clamp-1">{i.description}</div>}
+        {i.related?.length > 0 && <div className="text-[10.5px] text-ink-3">Related: {i.related.join(' · ')}</div>}
+      </div>
+    </div>);
+  const byDay = Object.entries((plan?.items || []).reduce((m: any, i: any) => { const d = i.slot.slice(0, 10); (m[d] ||= []).push(i); return m; }, {}));
+  return (
+    <Modal open onClose={onClose} width={860} title={`Plan the next ${days === 30 ? 'month' : `${days / 7} weeks`}`} footer={<>
+      <Button variant="ghost" onClick={onClose}>Cancel</Button>
+      <Button variant="ghost" disabled={busy || !plan} onClick={() => load([...off])} title="Unticked ideas are replaced with other ideas">Regenerate</Button>
+      <Button variant="primary" disabled={busy || !picks.length} onClick={approve}>Approve {picks.length} & start production</Button></>}>
+      {!plan ? <div className="skeleton h-40" /> : <div className="space-y-3">
+        <div className="text-[12px] text-ink-2">{plan.summary.proposed} proposed ({plan.summary.longform} long-form) · {plan.summary.alreadyScheduled} already scheduled · {plan.summary.empty} slots without an idea · ~{plan.summary.productionHours} h production, ~{plan.summary.renderHours} h rendering ({plan.summary.effortFrom}) · upload limit {plan.summary.uploadsPerDayLimit}/day</div>
+        <Segmented value={view} onChange={setView} options={[{ id: 'list', label: 'List' }, { id: 'calendar', label: 'Calendar' }]} />
+        <div className="max-h-[52vh] overflow-auto pr-1">{view === 'list' ? plan.items.map(row) : byDay.map(([d, xs]: any) => <div key={d} className="mb-3"><div className="label mb-1">{new Date(d + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}</div>{xs.map(row)}</div>)}</div>
+        <Notice tone="info">Approving starts research and production for the ticked items only. Publishing still follows your approval rule — nothing here uploads anything.</Notice>
+      </div>}
+    </Modal>
+  );
+}
