@@ -122,8 +122,11 @@ export function recoverBlocked() {
     if (!st.autoRetried && !/Can't be illustrated/.test(st.blockedReason || '')) {
       // Re-run the stage that blocked. Without one recorded: a QC block is almost always footage; otherwise the first
       // stage missing its output (re-running footage for a story with no script only burned retries).
-      const stage = STAGES.includes(st.blockedStage) && st.blockedStage !== 'publish' ? st.blockedStage : st.qc?.length ? 'footage' : nextStage(st) || 'footage';
-      invalidateFrom(st, stage === 'script' ? 'voice' : stage);
+      // Narration over the Shorts limit is fixed by a shorter script, not by voicing the same script again.
+      const overLong = /over the 60 s Shorts limit/.exec(st.blockedReason || '');
+      const stage = overLong ? 'script' : STAGES.includes(st.blockedStage) && st.blockedStage !== 'publish' ? st.blockedStage : st.qc?.length ? 'footage' : nextStage(st) || 'footage';
+      if (overLong && st.scripts?.length) docs.put('story', { id: st.id, scripts: st.scripts.map((x: any) => x.version === st.scriptVersion ? { ...x, feedback: `${st.blockedReason}. Rewrite it to about 40 seconds of narration (roughly 85 words) — keep the strongest verified figure in the first line.` } : x) });
+      invalidateFrom(docs.get('story', st.id)!, stage === 'script' ? 'voice' : stage);
       docs.put('story', { id: st.id, status: 'in_production', blockedReason: null, autoRetried: { at: new Date().toISOString(), stage, reason: st.blockedReason } });
       jobs.enqueue(st.id, stage, { maxAttempts: getSettings().runner.maxAttempts });
       events.log('warn', 'runner', `Auto-retry: re-running ${stage} after “${st.blockedReason}”`, st.id);

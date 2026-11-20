@@ -192,3 +192,14 @@ test('Shorts can be narrated by Orpheus (male voices), validated at the settings
   assert.throws(() => updateSettings({ voice: { shortsVoice: 'nobody' } } as any), /Unknown Orpheus voice/);
   updateSettings({ voice: { shortsEngine: 'kokoro', shortsVoice: 'dan' } } as any);
 });
+
+test('a Short whose narration runs over 60 s is recovered by rewriting the script shorter, not re-voicing it', async () => {
+  const { recoverBlocked } = await import('../src/server/weekplan');
+  const { jobs } = await import('../src/server/db');
+  updateSettings({ runner: { autoReplaceBlocked: true } } as any);
+  const st = docs.put('story', { status: 'blocked', slot: new Date(Date.now() + 864e5).toISOString(), title: 'Too long', blockedStage: 'voice', blockedReason: 'voice failed [quality]: Narration ran 64.6s — over the 60 s Shorts limit; shorten the script', scripts: [{ version: 1, sections: [] }], scriptVersion: 1, narrations: [{ version: 1 }] });
+  recoverBlocked();
+  assert.deepEqual(jobs.list({ storyId: st.id }).map(j => j.kind), ['script']);
+  assert.match(docs.get('story', st.id)!.scripts[0].feedback, /about 40 seconds/);
+  for (const j of jobs.list({ storyId: st.id })) jobs.cancel(j.id);
+});

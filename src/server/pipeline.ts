@@ -280,7 +280,7 @@ Use ONLY these verified facts. Do not invent numbers, dates, quotes or people. W
 Structure for retention: open with a hook that states why this matters within 15 seconds (no channel intro, no "in this video"); pose a central question; move through 8-12 sections that each advance the story (origin, turning points, the people, the numbers that matter, what makes it unique, controversy or cost if supported by the facts, legacy); place a reveal or answer late; end with a satisfying conclusion and one closing line.
 Voice: sophisticated, cinematic, precise, conversational for listening; short sentences; no hype words. Never use: ${s.brand.bannedPhrases.join('; ')}.
 Length: ${minW}-${maxW} words of narration in total (it will be read at about 131 words per minute).
-Return JSON {"title":"<=70 chars, accurate, no clickbait","thumbText":"<=4 words","hook":"2-3 sentences","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"4-9 sentences","visual":"what should be on screen","query":"specific footage search for this section","broll":"2-4 word stock-video search for atmosphere, no brand or product names (e.g. candlelit palace hall)"}],"ending":"2-3 sentences"}.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`;
+Return JSON {"title":"<=70 chars, accurate, no clickbait","thumbText":"<=4 words; include the most striking VERIFIED figure when there is one (e.g. $6 MILLION, ONE OF ONE)","hook":"2-3 sentences","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"4-9 sentences","visual":"what should be on screen","query":"specific footage search for this section","broll":"2-4 word stock-video search for atmosphere, no brand or product names (e.g. candlelit palace hall)"}],"ending":"2-3 sentences"}.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`;
 }
 
 export async function script(story: Doc, report: Report) {
@@ -295,7 +295,7 @@ export async function script(story: Doc, report: Report) {
 Subject: ${story.research?.entity || story.title}. Angle: ${story.angle || story.research?.angle}.
 Use ONLY these verified facts (do not invent numbers):\n- ${facts.join('\n- ')}
 Voice: sophisticated, cinematic, precise; no hype words. Never use: ${s.brand.bannedPhrases.join('; ')}.
-Return JSON {"title":"<=60 chars","thumbText":"<=4 words","hook":"<=20 words, ${story.hookStyle ? `written as a ${story.hookStyle} hook` : 'a question or striking statement'}","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"1-3 sentences","visual":"what is on screen","query":"specific footage search e.g. 'Patek Philippe 5270 dial close-up'"}],"ending":"one short line that asks the viewer to follow for the next story from the vault (subscribers are the channel's main bottleneck; 0.3% of viewers subscribe) — specific, in the channel voice, no begging"}. 3-5 sections.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`, { storyId: story.id, temperature: 0.8, task: 'script' });
+Return JSON {"title":"<=60 chars","thumbText":"<=4 words; include the most striking VERIFIED figure when there is one (e.g. $6 MILLION, ONE OF ONE)","hook":"<=20 words, ${story.hookStyle ? `written as a ${story.hookStyle} hook` : 'a question or striking statement'}","hooks":["2 alternative hooks"],"sections":[{"heading":"...","narration":"1-3 sentences","visual":"what is on screen","query":"specific footage search e.g. 'Patek Philippe 5270 dial close-up'"}],"ending":"one short line that asks the viewer to follow for the next story from the vault (subscribers are the channel's main bottleneck; 0.3% of viewers subscribe) — specific, in the channel voice, no begging"}. 3-5 sections.${prev?.feedback ? `\nAddress this feedback: ${prev.feedback}` : ''}`, { storyId: story.id, temperature: 0.8, task: 'script' });
   if (!out.hook || !Array.isArray(out.sections) || !out.sections.length) throw new Error('Model returned an incomplete script');
   report(70, 'Analyzing structure');
   let analysis = analyzeScript(out, { bannedPhrases: s.brand.bannedPhrases, verifiedText: facts.join(' '), ...analysisOpts(story) });
@@ -793,7 +793,7 @@ export async function render(story: Doc, report: Report, opts: { preview?: { sta
     const y = punchy ? 0.62 : 1 - cs.safeBottomPct / 100 - 0.07;
     const size = punchy ? Math.round(cs.fontSize * 1.35) : prof.name === 'shorts' ? cs.fontSize : Math.round(cs.fontSize * 0.8);
     const maxWidth = W * (1 - 2 * cs.safeRightPct / 100); // symmetric margins keep text clear of the Shorts action buttons
-    const cards = nar.cues.map((c: any, k: number) => ({ text: punchy ? String(c.text).toUpperCase() : c.text, out: path.join(cdir, `c${k}.png`), w: W, h: H, size, color: cs.textColor || CAPTION_COLORS[cs.theme] || '#F5F5F5', y, stroke: punchy ? 5 : 2.5, shade: !punchy, shadeAlpha: cs.panelOpacity, maxWidth, font: cs.font, highlight: cs.highlight ? (punchy ? c.highlight?.toUpperCase() : c.highlight) || undefined : undefined, highlightColor: cs.highlightColor }));
+    const cards = nar.cues.map((c: any, k: number) => ({ text: punchy ? String(c.text).toUpperCase() : c.text, out: path.join(cdir, `c${k}.png`), w: W, h: H, size, color: cs.textColor || CAPTION_COLORS[cs.theme] || '#F5F5F5', y, stroke: punchy ? 5 : prof.name === 'landscape' ? 4 : 2.5, shade: !punchy && prof.name !== 'landscape', shadeAlpha: cs.panelOpacity, maxWidth, font: prof.name === 'landscape' ? 'Avenir Next Bold' : cs.font, highlight: cs.highlight ? (punchy ? c.highlight?.toUpperCase() : c.highlight) || undefined : undefined, highlightColor: cs.highlightColor }));
     const big = prof.name === 'shorts' ? 1 : 0.8;
     const anim = [
       // Stat callout: the verified figure large in the display serif, its section label small in gold beneath; kicker: subject name up top.
@@ -1116,32 +1116,43 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
   let t0 = 0; const mids = r.scenes.map((x: any) => { const m = t0 + x.duration * 0.55; t0 += x.duration; return { at: +m.toFixed(2), visual: x.visual, title: x.title }; });
   const picks = [...new Map(mids.filter((m: any) => m.visual !== 'brand-background').map((m: any) => [m.title, m])).values()].slice(0, 3);
   while (picks.length < 3) picks.push(mids[picks.length % mids.length]);
-  const layouts = [{ y: 0.80, color: '#E9C46A', shade: false, name: 'Gold headline, low' }, { y: 0.20, color: '#F5F5F5', shade: false, name: 'White headline, high' }, { y: 0.50, color: '#F5F5F5', shade: true, name: 'Centered panel' }];
+  // Feed-size legibility: huge bold sans, white with a heavy outline, the figure in gold; a gradient only behind the
+  // text so the subject stays bright (the old full-frame vignette and thin serif read as muddy at phone size).
+  const figure = thumbText.split(/\s+/).find((w: string) => /\d|\$|£|€/.test(w));
+  const punch = figure ? thumbText.split(/\s+/).slice(thumbText.split(/\s+/).indexOf(figure), thumbText.split(/\s+/).indexOf(figure) + 2).join(' ') : null;
+  const layouts = [
+    // Text hugs the bottom or top edge so it never sits on a centred subject.
+    { y: 0.85, text: thumbText, size: 104, ramp: 'bottom', name: 'Headline low' },
+    { y: 0.15, text: thumbText, size: 104, ramp: 'top', name: 'Headline high' },
+    { y: 0.16, text: punch || thumbText, size: punch ? 168 : 104, ramp: 'top', name: punch ? 'Figure punch' : 'Headline high (alt frame)' },
+  ];
+  const ramp = (where: string) => `color=c=black:s=1280x720,format=rgba,geq=r=0:g=0:b=0:a='${where === 'bottom' ? '235*max(0,(Y-H*0.42)/(H*0.58))' : where === 'top' ? '235*max(0,(H*0.58-Y)/(H*0.58))' : '120'}'`;
   const thumbs: any[] = [], cards: any[] = [];
   for (const [k, pk] of (picks as any[]).entries()) {
     const frame = path.join(dir, `thumb-frame-${k}.jpg`);
     // Prefer the scene's original full-resolution source (sharper, landscape-composable) over a frame of the portrait render.
     const scene = r.scenes.find((x: any) => x.title === pk.title && x.sourceFile);
-    const look = 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,eq=contrast=1.08:saturation=1.1,vignette=PI/5';
+    const look = 'scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,eq=contrast=1.16:saturation=1.28:brightness=0.03,unsharp=5:5:0.9';
     if (scene?.sourceFile && existsSync(abs(scene.sourceFile))) await run('ffmpeg', ['-hide_banner', '-y', ...(scene.sourceKind === 'video' ? ['-ss', '1'] : []), '-i', abs(scene.sourceFile), '-frames:v', '1', '-vf', look, frame]);
     else await run('ffmpeg', ['-hide_banner', '-y', '-ss', String(pk.at), '-i', abs(r.file), '-frames:v', '1', '-vf', look, frame]);
     const L = layouts[k];
-    cards.push({ text: thumbText, out: path.join(dir, `thumb-text-${k}.png`), w: 1280, h: 720, size: 96, color: L.color, y: L.y, stroke: 4, shade: L.shade, shadeAlpha: 0.5, font: 'Didot Bold', maxWidth: 1100 });
+    // One line, sized to fit (heavy caps ≈ 0.62 em per character): a wrapped headline grows onto the subject.
+    cards.push({ text: L.text, out: path.join(dir, `thumb-text-${k}.png`), w: 1280, h: 720, size: Math.min(L.size, Math.floor(1180 / (L.text.length * 0.62))), color: '#FFFFFF', y: L.y, stroke: 7, shade: false, font: 'Avenir Next Heavy', maxWidth: 1180, highlight: figure, highlightColor: '#F2C14E' });
     cards.push({ text: 'LUXURY VAULT', out: path.join(dir, `thumb-brand-${k}.png`), w: 1280, h: 720, size: 22, color: '#E9C46A', y: L.y > 0.5 ? 0.06 : 0.94, stroke: 1, font: 'Avenir Next Demi Bold' });
-    thumbs.push({ frame, frameAt: pk.at, concept: `${L.name} · ${pk.title || 'brand background'}` });
+    thumbs.push({ frame, frameAt: pk.at, ramp: L.ramp, concept: `${L.name} · ${pk.title || 'brand background'}` });
   }
   const canText = !!(await textcards());
   if (canText) await renderTextCards(cards, path.join(dir, 'thumb-spec.json'));
   for (const [k, t] of thumbs.entries()) {
     const out = path.join(dir, `thumbnail-${k + 1}.jpg`);
-    if (canText) await run('ffmpeg', ['-hide_banner', '-y', '-i', t.frame, '-i', cards[k * 2].out, '-i', cards[k * 2 + 1].out, '-filter_complex', '[0][1]overlay=0:0[a];[a][2]overlay=0:0', '-q:v', '3', out]);
+    if (canText) await run('ffmpeg', ['-hide_banner', '-y', '-i', t.frame, '-f', 'lavfi', '-i', ramp(t.ramp), '-i', cards[k * 2].out, '-i', cards[k * 2 + 1].out, '-filter_complex', '[0][1]overlay=0:0:shortest=1[g];[g][2]overlay=0:0[a];[a][3]overlay=0:0', '-frames:v', '1', '-q:v', '2', out]);
     else await run('ffmpeg', ['-hide_banner', '-y', '-i', t.frame, '-q:v', '3', out]);
     const info = await probe(out);
     const bytes = statSync(out).size, wordsN = thumbText.split(/\s+/).length;
     t.file = mediaUrl(out);
     t.spec = { width: info.video?.width, height: info.video?.height, bytes, format: 'jpeg', ok: info.video?.width === 1280 && info.video?.height === 720 && bytes <= 2_000_000 };
     t.legibility = { words: wordsN, chars: thumbText.length, ok: wordsN <= 4 && thumbText.length <= 28 && canText, notes: [wordsN > 4 ? 'More than 4 words' : '', thumbText.length > 28 ? 'Text too long for mobile' : '', canText ? '' : 'Text overlay unavailable'].filter(Boolean) };
-    delete t.frame;
+    delete t.frame; delete t.ramp;
   }
   const consistency = [
     { check: 'Title names the subject', ok: coverage(entity, titles[0].text) >= 0.5 },
