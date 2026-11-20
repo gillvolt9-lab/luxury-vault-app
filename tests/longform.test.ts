@@ -203,3 +203,9 @@ test('a Short whose narration runs over 60 s is recovered by rewriting the scrip
   assert.match(docs.get('story', st.id)!.scripts[0].feedback, /about 40 seconds/);
   for (const j of jobs.list({ storyId: st.id })) jobs.cancel(j.id);
 });
+
+test('title ranking: Shorts favour name + price + superlative, long-form favours search phrasing', async () => {
+  const { titleAppeal } = await import('../src/server/pipeline');
+  assert.ok(titleAppeal("LeBron's $1 Million Maybach Is ONE OF ONE 🤯", true) > titleAppeal('Maybach Interior Craftsmanship', true));
+  assert.ok(titleAppeal('Why the Burj Al Arab Cost $1 Billion', false) > titleAppeal('Burj Al Arab: Opulent Wellness', false));
+});

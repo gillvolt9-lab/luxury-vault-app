@@ -10,7 +10,7 @@ import { newsSearch, fetchArticleText, wikipedia, commonsSearch, commonsFamily, 
 import { planShots, sectionTimes, mediaKey, Shot, TransitionStyle } from './edit';
 import { runTextReviews, applyReviews } from './reviewers';
 import { planSound, sfxGraph, ensureGeneratedSfx, Intensity } from './sfx';
-import { tokens, subjectTokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore, silenceCuts } from './text';
+import { tokens, subjectTokens, jaccard, coverage, numbersIn, categorize, scoreIdea, evergreenScore, analyzeScript, buildCaptions, toSrt, toVtt, alignWords, cuesFromWords, Cue, applyPronunciations, titleScore, silenceCuts, spectacleScore } from './text';
 import { probe, ffmpeg, loudness, defects, narrate, renderTextCards, textcards, run, kokoroSynthesize, normalizeAudio, silences, keepRanges, duckFilter, mixGraph, peakDb, orpheusSynthesize, orpheusAlign } from './media';
 
 // Package (thumbnail + metadata) runs before QC so the final gate can verify every deliverable.
@@ -148,6 +148,13 @@ export function relatedDocumentary(story: Doc): { title: string; videoId: string
   const ranked = docsOut.map(s => ({ s, overlap: [...words(`${s.research?.entity || ''} ${s.title}`)].filter(w => mine.has(w)).length, same: s.category === story.category })).sort((a, b) => b.overlap - a.overlap || +b.same - +a.same);
   const best = ranked.find(x => x.overlap > 0 || x.same);
   return best ? { title: best.s.package?.title || best.s.title, videoId: best.s.publication.videoId } : null;
+}
+
+/** Ranking bonus from evidence: Shorts — this channel's views tracked name + price + superlative (spectacle score,
+ *  median 1,110 vs 42 views); long-form — search phrasing (Why/How/Inside/The untold story) and a verified figure. */
+export function titleAppeal(title: string, shorts: boolean) {
+  if (shorts) return Math.round(spectacleScore(title) * 25);
+  return (/^(why|how|inside|the (untold|true|real) story)\b/i.test(title) ? 12 : 0) + (/\$\s?\d|\d+\s?(million|billion)/i.test(title) ? 6 : 0);
 }
 
 export function topShortTitles(n = 8): string[] {
@@ -1076,7 +1083,7 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
   // Every figure shown to viewers (titles, thumbnail text, description) must come from verified research.
   const verifiedNums = new Set(numbersIn(verifiedClaims(story).join(' ')));
   const unverified = (t: string) => numbersIn(t).filter(n => !verifiedNums.has(n));
-  const titles = [{ text: sc.title, rationale: 'Script working title' }, ...(meta.titles || [])].filter(t => t?.text && t.text.length <= 100 && !unverified(t.text).length).map(t => ({ ...t, ...titleScore(t.text, entity) })).sort((a, b) => b.score - a.score);
+  const titles = [{ text: sc.title, rationale: 'Script working title' }, ...(meta.titles || [])].filter(t => t?.text && t.text.length <= 100 && !unverified(t.text).length).map(t => { const base = titleScore(t.text, entity); return { ...t, ...base, score: base.score + titleAppeal(t.text, r.profile === 'shorts') }; }).sort((a, b) => b.score - a.score);
   const corpus = `${narrationText(sc)} ${entity} ${story.category}`;
   const hashtags = (meta.hashtags || []).map(h => cleanTag(h).replace(/\s+/g, '')).filter(Boolean).slice(0, 5).map(tag => {
     const words = tag.replace(/([a-z])([A-Z])/g, '$1 $2');
@@ -1113,8 +1120,10 @@ Return JSON {"titles":[5 objects {"text":"<= 70 characters","rationale":"why it 
   if (sc.thumbText && rawThumb !== sc.thumbText) events.log('warn', 'package', `Thumbnail text “${sc.thumbText}” contains unverified figures (${unverified(sc.thumbText).join(', ')}) — using the subject name instead`, story.id);
   const thumbText = rawThumb.toUpperCase().split(/\s+/).slice(0, 4).join(' ');
   // One concept per distinct scene (different footage), each with a different layout.
-  let t0 = 0; const mids = r.scenes.map((x: any) => { const m = t0 + x.duration * 0.55; t0 += x.duration; return { at: +m.toFixed(2), visual: x.visual, title: x.title }; });
-  const picks = [...new Map(mids.filter((m: any) => m.visual !== 'brand-background').map((m: any) => [m.title, m])).values()].slice(0, 3);
+  let t0 = 0; const mids = r.scenes.map((x: any) => { const m = t0 + x.duration * 0.55; t0 += x.duration; return { at: +m.toFixed(2), visual: x.visual, title: x.title, subject: x.subject, kind: x.sourceKind, cand: story.footage?.candidates?.find((c: any) => c.id === x.candidateId) }; });
+  // The strongest pictures, not the first ones: the exact subject first, then sharpest (largest source), photos before video frames.
+  const quality = (m: any) => (m.subject === 'exact' ? 1e8 : 0) + (m.kind === 'image' ? 1e7 : 0) + (m.cand?.width || 0) * (m.cand?.height || 0) / 10;
+  const picks = [...new Map(mids.filter((m: any) => m.visual !== 'brand-background').sort((a: any, b: any) => quality(b) - quality(a)).map((m: any) => [m.title, m])).values()].slice(0, 3);
   while (picks.length < 3) picks.push(mids[picks.length % mids.length]);
   // Feed-size legibility: huge bold sans, white with a heavy outline, the figure in gold; a gradient only behind the
   // text so the subject stays bright (the old full-frame vignette and thin serif read as muddy at phone size).
