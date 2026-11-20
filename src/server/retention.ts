@@ -56,6 +56,34 @@ export function applyRetention(by: 'owner' | 'schedule') {
   return { removed, bytes };
 }
 
+// Working files that only exist to build a render: raw/paced narration WAVs (the normalized .m4a is kept), per-cue
+// caption PNG folders, thumbnail layers and QC frames. Final renders, thumbnails, captions (.srt/.vtt) and narration
+// .m4a are never touched. Only for finished stories with no job running — re-running a stage regenerates them.
+const FINISHED = new Set(['uploaded', 'published', 'archived']);
+const INTERMEDIATE = /^(narration-v\d+(\.paced)?\.wav|thumb-(frame|text|brand)-\d+\.(jpg|png)|qc-frame-.+\.jpg)$/;
+const CAPTION_DIR = /^captions-v\d+$/;
+
+/** Delete regenerable working files of finished stories. Returns what was freed. */
+export function pruneIntermediates() {
+  let removed = 0, bytes = 0;
+  if (!existsSync(STORIES())) return { removed, bytes };
+  for (const id of readdirSync(STORIES())) {
+    const dir = path.join(STORIES(), id);
+    const st = docs.get('story', id);
+    if (!st || !FINISHED.has(st.status) || st.protected || !statSync(dir).isDirectory()) continue;
+    if (jobs.list({ storyId: id, limit: 10 }).some(j => j.status === 'queued' || j.status === 'running')) continue;
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory() ? !CAPTION_DIR.test(e.name) : !INTERMEDIATE.test(e.name)) continue;
+      bytes += e.isDirectory() ? dirSize(p) : statSync(p).size;
+      rmSync(p, { recursive: true, force: true });
+      removed++;
+    }
+  }
+  if (removed) events.log('info', 'storage', `Removed ${removed} regenerable working file(s) of finished videos, ${(bytes / 1e6).toFixed(0)} MB`);
+  return { removed, bytes };
+}
+
 export function storageUsage() {
   const sub = (n: string) => dirSize(path.join(MEDIA_DIR, n));
   return { stories: sub('stories'), library: sub('library'), total: dirSize(MEDIA_DIR), at: new Date().toISOString() };

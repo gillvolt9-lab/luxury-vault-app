@@ -7,7 +7,7 @@ import { getSecret } from './secrets';
 import { getSettings, updateSettings } from './settings';
 import { STAGES, STAGE_FNS, Stage, nextStage, discover, mediaPath, currentScript, isLongform } from './pipeline';
 import { notifyEvent, deliverQueued } from './notify';
-import { applyRetention } from './retention';
+import { applyRetention, pruneIntermediates } from './retention';
 import { admissible, renderCapReached, policy as resourcePolicy, memory as resMemory, disk as resDisk } from './resources';
 import { approvalIsCurrent, applyRemoteApprovals, dailyDigest } from './review';
 import { youtubeStatus, startUpload, finishUpload, setThumbnail, videos } from './youtube';
@@ -368,7 +368,7 @@ export function startLoops() {
     const analyticsSync = () => import('./analytics').then(a => { const last = a.syncHistory()[0]; if (youtubeStatus().connected && (!last || Date.now() - Date.parse(last.at) > 6 * 3600_000)) return a.syncChannel(); }).catch(() => { /* recorded in sync history */ });
     setTimeout(analyticsSync, 60_000); setInterval(analyticsSync, 30 * 60_000);
     // Retention runs daily only when the owner has enabled automatic deletion.
-    const retain = () => { try { if (getSettings().runner.retentionAuto) applyRetention('schedule'); } catch (e: any) { events.log('error', 'storage', `Retention failed: ${e.message}`); } };
+    const retain = () => { try { pruneIntermediates(); if (getSettings().runner.retentionAuto) applyRetention('schedule'); } catch (e: any) { events.log('error', 'storage', `Retention failed: ${e.message}`); } };
     setTimeout(retain, 5 * 60_000); setInterval(retain, 24 * 3600_000);
     // Off-site backups + deliverable archive (only when object storage is configured and enabled).
     const offsite = () => import('./objstore').then(o => o.scheduledOffsite()).catch(e => events.log('error', 'storage', `Off-site backup failed: ${e.message}`));

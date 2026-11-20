@@ -126,3 +126,20 @@ test('story lists skip archived stories by default (indexed), on request include
     .prepare("EXPLAIN QUERY PLAN SELECT * FROM docs WHERE kind='story' AND (status IS NULL OR status < 'archived' OR status > 'archived')").all().map((r: any) => r.detail).join(' | ');
   assert.match(plan, /docs_kind_status/, plan);
 });
+
+test('pruneIntermediates removes only regenerable working files of finished stories', async () => {
+  const { pruneIntermediates } = await import('../src/server/retention');
+  const { MEDIA_DIR } = await import('../src/server/db');
+  const fs = await import('node:fs'); const p = await import('node:path');
+  const make = (status: string) => {
+    const s = docs.put('story', { status, title: `prune ${status}` });
+    const dir = p.join(MEDIA_DIR, 'stories', s.id); fs.mkdirSync(p.join(dir, 'captions-v2'), { recursive: true });
+    for (const f of ['narration-v2.wav', 'narration-v2.paced.wav', 'narration-v2.m4a', 'render-v2-abc.mp4', 'thumbnail-1.jpg', 'thumb-frame-0.jpg', 'thumb-text-0.png', 'qc-frame-3.jpg', 'captions-v2.srt', 'captions-v2/c0.png']) fs.writeFileSync(p.join(dir, f), 'x');
+    return dir;
+  };
+  const done = make('published'), busy = make('awaiting_approval');
+  const r = pruneIntermediates();
+  assert.ok(r.removed >= 6);
+  assert.deepEqual(fs.readdirSync(done).sort(), ['captions-v2.srt', 'narration-v2.m4a', 'render-v2-abc.mp4', 'thumbnail-1.jpg']);
+  assert.equal(fs.readdirSync(busy).length, 10, 'a story still in review keeps everything');
+});
