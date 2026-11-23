@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 struct Service(Mutex<Option<Child>>);
 
@@ -72,6 +72,8 @@ fn start_service(app: &AppHandle) -> Result<u16, String> {
         .env("LV_TEXTCARDS", res.join("bin/textcards"))
         .env("LV_LOG_FILE", &log_file)
         .env("NODE_NO_WARNINGS", "1")
+        // Keep the service small: the heavy work (ffmpeg, voice model) runs in short-lived child processes.
+        .env("NODE_OPTIONS", "--max-old-space-size=384")
         .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
         .stderr(Stdio::from(log))
         .spawn()
@@ -121,10 +123,24 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> { app.get_webview_window("main") }
 
+/// The page the window shows; kept so the window can be rebuilt after it was closed to free its memory.
+struct PageUrl(Mutex<String>);
+
+fn open_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let url = app.state::<PageUrl>().0.lock().unwrap().clone();
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse().expect("valid url")))
+        .title("Luxury Vault")
+        .inner_size(1480.0, 920.0)
+        .min_inner_size(1180.0, 720.0)
+        .background_color(tauri::window::Color(7, 7, 7, 255))
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(Service(Mutex::new(None)))
+        .manage(PageUrl(Mutex::new(String::new())))
         .setup(|app| {
             let handle = app.handle().clone();
             app.set_menu(build_menu(&handle)?)?;
@@ -135,20 +151,9 @@ pub fn run() {
                     error_page(&e, &log)
                 }
             };
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse().expect("valid url")))
-                .title("Luxury Vault")
-                .inner_size(1480.0, 920.0)
-                .min_inner_size(1180.0, 720.0)
-                .background_color(tauri::window::Color(7, 7, 7, 255))
-                .build()?;
+            *handle.state::<PageUrl>().0.lock().unwrap() = url;
+            open_window(&handle)?;
             Ok(())
-        })
-        // Closing the window hides it: the service keeps producing videos in the background. Quit (Cmd+Q) really stops it.
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
-            }
         })
         .on_menu_event(|app, e| {
             let id = e.id().as_ref();
@@ -168,9 +173,13 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Luxury Vault")
         .run(|app, event| {
-            // Clicking the Dock icon brings the hidden window back.
+            // Closing the window frees the web view's memory but keeps the app and its service producing videos.
+            // Quit (Cmd+Q) really stops it. Clicking the Dock icon opens the window again.
+            if let RunEvent::ExitRequested { api, code, .. } = &event {
+                if code.is_none() { api.prevent_exit(); }
+            }
             if let RunEvent::Reopen { .. } = event {
-                if let Some(w) = main_window(app) { let _ = w.show(); let _ = w.set_focus(); }
+                match main_window(app) { Some(w) => { let _ = w.show(); let _ = w.set_focus(); } None => { let _ = open_window(app); } }
             }
             if let RunEvent::Exit = event {
                 if let Some(mut child) = app.state::<Service>().0.lock().unwrap().take() {
