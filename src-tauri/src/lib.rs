@@ -72,8 +72,6 @@ fn start_service(app: &AppHandle) -> Result<u16, String> {
         .env("LV_TEXTCARDS", res.join("bin/textcards"))
         .env("LV_LOG_FILE", &log_file)
         .env("NODE_NO_WARNINGS", "1")
-        // Keep the service small: the heavy work (ffmpeg, voice model) runs in short-lived child processes.
-        .env("NODE_OPTIONS", "--max-old-space-size=384")
         .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
         .stderr(Stdio::from(log))
         .spawn()
