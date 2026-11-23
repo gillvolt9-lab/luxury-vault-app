@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 struct Service(Mutex<Option<Child>>);
 
@@ -143,6 +143,13 @@ pub fn run() {
                 .build()?;
             Ok(())
         })
+        // Closing the window hides it: the service keeps producing videos in the background. Quit (Cmd+Q) really stops it.
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .on_menu_event(|app, e| {
             let id = e.id().as_ref();
             let Some(w) = main_window(app) else { return };
@@ -161,6 +168,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Luxury Vault")
         .run(|app, event| {
+            // Clicking the Dock icon brings the hidden window back.
+            if let RunEvent::Reopen { .. } = event {
+                if let Some(w) = main_window(app) { let _ = w.show(); let _ = w.set_focus(); }
+            }
             if let RunEvent::Exit = event {
                 if let Some(mut child) = app.state::<Service>().0.lock().unwrap().take() {
                     let _ = Command::new("kill").arg("-TERM").arg(child.id().to_string()).status();

@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS = {
     maxAttempts: 3,
     maxActive: 3,
     concurrency: 5,
+    oneShortAtATime: true, // only one Short is worked on at a time (long-form and discovery are unaffected)
     autoDiscover: true,
     useLocal: true,
     useCloud: false,

@@ -143,3 +143,13 @@ test('pruneIntermediates removes only regenerable working files of finished stor
   assert.deepEqual(fs.readdirSync(done).sort(), ['captions-v2.srt', 'narration-v2.m4a', 'render-v2-abc.mp4', 'thumbnail-1.jpg']);
   assert.equal(fs.readdirSync(busy).length, 10, 'a story still in review keeps everything');
 });
+
+test('one Short at a time: a claim is limited to the focused Short, long-form and system jobs stay claimable', () => {
+  const a = docs.put('story', { status: 'in_production', title: 'focus A' }), b = docs.put('story', { status: 'in_production', title: 'focus B' });
+  const l = docs.put('story', { status: 'in_production', title: 'focus L', format: 'longform' });
+  jobs.enqueue(b.id, 'script'); jobs.enqueue(l.id, 'script');
+  const first = jobs.claim('w-focus', ['script'], 'local', a.id);
+  assert.equal(first?.story_id, l.id, 'with A focused, B is skipped and the long-form job is taken');
+  assert.equal(jobs.claim('w-focus', ['script'], 'local', a.id), null, 'B still waits while A holds the focus');
+  assert.equal(jobs.claim('w-focus', ['script'], 'local', null)?.story_id, b.id, 'no focus: any Short may start');
+});

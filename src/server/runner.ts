@@ -294,6 +294,19 @@ export function claimableKinds(kinds: string[]) {
 const LIGHT = ['discover', 'research', 'script', 'package', 'footage'];
 const HEAVY = ['voice', 'render', 'qc', 'publish'];
 const workerPool: (Job | null)[] = [];
+// One Short at a time: the Short being worked on keeps the focus until it has had no live job for a while (its next stage is
+// queued within moments); other Shorts wait. Long-form and discovery jobs are not limited by it.
+const FOCUS_GRACE_MS = 20_000;
+let focus: { id: string; idleSince: number | null } | null = null;
+export function shortFocus(running: Job[]): string | null {
+  if (!getSettings().runner.oneShortAtATime) return (focus = null);
+  if (focus) {
+    const live = running.some(j => j.story_id === focus!.id) || jobs.list({ storyId: focus.id, limit: 10 }).some(j => j.status === 'queued' || j.status === 'running');
+    if (live) focus.idleSince = null; else if ((focus.idleSince ??= Date.now()) && Date.now() - focus.idleSince > FOCUS_GRACE_MS) focus = null;
+  }
+  return focus?.id ?? null;
+}
+const claimedShort = (job: Job) => { if (!focus && job.story_id !== '_system' && getSettings().runner.oneShortAtATime) { const st = docs.get('story', job.story_id); if (st && formatOf(st) === 'short') focus = { id: st.id, idleSince: null }; } };
 // Machine readings for admission, refreshed at most every 5 s (macOS tools are not called on every 2 s pass).
 let cachedReadings = { at: 0, memory: { availableGb: 99, pressure: 'unknown' } as any, disk: { freeGb: 999 } as any };
 const readings = () => { if (Date.now() - cachedReadings.at > 5000) { try { cachedReadings = { at: Date.now(), memory: resMemory(), disk: resDisk() }; } catch { /* keep last */ } } return cachedReadings; };
@@ -397,8 +410,9 @@ export function startLoops() {
         if (workerPool[i]) continue;
         const mine = workerPool.filter(Boolean) as Job[];
         const gate = admissible(mine, readings().memory, readings().disk, p);
-        const job = jobs.claim(LOCAL_WORKER, claimableKinds(gate.allowed), 'local');
+        const job = jobs.claim(LOCAL_WORKER, claimableKinds(gate.allowed), 'local', shortFocus(mine));
         if (!job) break; // nothing admissible right now
+        claimedShort(job);
         workerPool[i] = job;
         heartbeatLocal();
         const hb = setInterval(() => jobs.progress(job.id, jobs.get(job.id)?.progress ?? 0, undefined, LOCAL_WORKER), 30_000);

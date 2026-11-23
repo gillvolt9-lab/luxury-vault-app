@@ -167,14 +167,16 @@ export const jobs = {
     return r.changes ? this.get(id)! : null;
   },
   /** Atomically claim the oldest eligible job for a worker. */
-  claim(worker: string, kinds: string[], target: 'local' | 'cloud'): Job | null {
+  claim(worker: string, kinds: string[], target: 'local' | 'cloud', focusShort?: string | null): Job | null {
     if (!kinds.length) return null;
     const ph = kinds.map(() => '?').join(',');
     const lease = new Date(Date.now() + 5 * 60_000).toISOString();
     const r = sql.prepare(`UPDATE jobs SET status='running', worker=?, attempts=attempts+1, started_at=?, heartbeat_at=?, lease_until=?, error=NULL, error_class=NULL, progress=0
       WHERE id=(SELECT id FROM jobs WHERE status='queued' AND kind IN (${ph}) AND target IN ('any', ?)
-        AND (not_before IS NULL OR not_before<=?) ORDER BY priority DESC, created_at LIMIT 1) RETURNING *`)
-      .get(worker, now(), now(), lease, ...kinds, target, now());
+        AND (not_before IS NULL OR not_before<=?)
+        AND (? IS NULL OR story_id=? OR story_id='_system' OR story_id IN (SELECT id FROM docs WHERE kind='story' AND json_extract(data,'$.format')='longform'))
+        ORDER BY priority DESC, created_at LIMIT 1) RETURNING *`)
+      .get(worker, now(), now(), lease, ...kinds, target, now(), focusShort ?? null, focusShort ?? null);
     return (r as Job) || null;
   },
   /** Pause/resume affect queued jobs only (a running job is cancelled, never frozen mid-render). */
