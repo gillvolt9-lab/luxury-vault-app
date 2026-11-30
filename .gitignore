@@ -49,3 +49,11 @@ next-env.d.ts
 /site/.vercel/
 deploy/.env
 !deploy/.env.example
+
+# local assistant/tooling files (never publish)
+/.claude/
+CLAUDE.md
+/graphify-out/
+.env*
+!.env.example
+!deploy/.env.example
